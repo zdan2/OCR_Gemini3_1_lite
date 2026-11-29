@@ -52,60 +52,27 @@ function shapeEl(k){
 function decoEl(k){ var d = DECOS[k]; return makeEl("deco", {kind: k, w: d.size[0], h: d.size[1]}); }
 function illEl(key, svg){ return makeEl("illust", {key: key || "", svg: svg || "", w: 30, h: 30}); }
 
-/* イラストの一覧 */
-var illCat = null;
-var drawn = [];   // AIが描いた絵（ブラウザに保存）
-function illCats(){
-  var cats = [];
-  ILL_KEYS.forEach(function (k){ var c = ILL[k][0]; if (cats.indexOf(c) < 0) cats.push(c); });
-  return cats;
-}
-function buildIllCats(){
-  var cats = illCats();
-  if (!illCat) illCat = cats[0];
-  $("ill-cats").innerHTML = cats.map(function (c){ return '<button type="button" data-cat="' + esc(c) + '" aria-pressed="' + (c === illCat) + '">' + esc(c) + "</button>"; }).join("") +
-    '<button type="button" data-cat="__drawn" aria-pressed="' + (illCat === "__drawn") + '">AIの絵</button>';
-}
-function renderIllGrid(){
-  var q = $("ill-q").value.trim(), keys;
-  if (illCat === "__drawn" && !q){
-    $("ill-grid").innerHTML = drawn.length ? drawn.map(function (s, i){
-      return '<button type="button" class="tile ill" data-drawn="' + i + '" draggable="true">' + s.replace("<svg ", '<svg preserveAspectRatio="xMidYMid meet" ') + "</button>";
-    }).join("") : '<p class="hint">「AIに描いてもらう」で描いた絵が、ここにたまります。</p>';
-    return;
-  }
-  if (q) keys = ILL_KEYS.filter(function (k){ return ILL[k][1].indexOf(q) >= 0 || ILL[k][0].indexOf(q) >= 0 || k.indexOf(q) >= 0; }).slice(0, 150);
-  else keys = ILL_KEYS.filter(function (k){ return ILL[k][0] === illCat; });
-  $("ill-grid").innerHTML = keys.length ? keys.map(function (k){
-    return '<button type="button" class="tile ill" data-ill="' + k + '" draggable="true" title="' + esc(ILL[k][1]) + '"><svg viewBox="0 0 48 48">' + ILL[k][2] + "</svg></button>";
-  }).join("") : '<p class="hint">見つかりませんでした。ほかの言葉でさがすか、AIに描いてもらってください。</p>';
-}
+/* イラストの一覧は illpick.js */
 function initAddPanel(){
   buildAddPanel();
   $("addtabs").addEventListener("click", function (e){
     var b = e.target.closest("button[data-tab]"); if (!b) return;
     showTab(b.getAttribute("data-tab"));
   });
-  $("ill-cats").addEventListener("click", function (e){
-    var b = e.target.closest("button[data-cat]"); if (!b) return;
-    illCat = b.getAttribute("data-cat"); $("ill-q").value = "";
-    buildIllCats(); renderIllGrid();
-  });
-  $("ill-q").addEventListener("input", renderIllGrid);
+  initIllPick();
   var side = $("addpanel");
   function elFromTile(b){
     if (b.hasAttribute("data-preset")) return presetEl(+b.getAttribute("data-preset"));
     if (b.hasAttribute("data-shape")) return shapeEl(b.getAttribute("data-shape"));
     if (b.hasAttribute("data-deco")) return decoEl(b.getAttribute("data-deco"));
-    if (b.hasAttribute("data-ill")) return illEl(b.getAttribute("data-ill"));
-    if (b.hasAttribute("data-drawn")) return illEl("", drawn[+b.getAttribute("data-drawn")]);
-    if (b.hasAttribute("data-svg")) return illEl("", b.querySelector("svg").outerHTML);
+    if (b.hasAttribute("data-ill")){ noteRecentIll(b.getAttribute("data-ill")); return illEl(b.getAttribute("data-ill")); }
+    if (b.hasAttribute("data-svg")){ var svg = b.querySelector("svg").outerHTML; keepDrawn(svg); return illEl("", svg); }
     return null;
   }
   side.addEventListener("click", function (e){
     var b = e.target.closest("button"); if (!b) return;
     // 入れかえ：えらんでいるイラストがあれば、新しく足さずに絵だけかえる
-    if (replaceMode && (b.hasAttribute("data-ill") || b.hasAttribute("data-drawn") || b.hasAttribute("data-svg"))){
+    if (replaceMode && (b.hasAttribute("data-ill") || b.hasAttribute("data-svg"))){
       var n = elFromTile(b);
       selEls().filter(function (x){ return x.type === "illust"; }).forEach(function (x){ x.key = n.key; x.svg = n.svg; paintEl(domOf(x.id), x, true); });
       commit(); setReplaceMode(false); return;
@@ -129,9 +96,6 @@ function initAddPanel(){
     fs.forEach(function (f, i){ addPhotoFile(f, {page: page, at: {x: c.x + i * 10, y: c.y + i * 10}}); });
     this.value = "";
   });
-  $("draw-go").addEventListener("click", drawIllust);
-  $("draw-what").addEventListener("keydown", function (e){ if (e.key === "Enter" && !e.isComposing){ e.preventDefault(); drawIllust(); } });
-  idbGet("drawn").then(function (v){ if (Array.isArray(v)) drawn = v.map(cleanSvg).filter(Boolean); }).catch(function (){});
 }
 function showTab(t){
   document.querySelectorAll("#addtabs button").forEach(function (x){ x.setAttribute("aria-pressed", x.getAttribute("data-tab") === t); });
@@ -181,6 +145,7 @@ function renderPanel(){
   if (types.text) h += textPanel(els.filter(function (x){ return x.type === "text"; })[0]);
   if (types.shape) h += shapePanel(els.filter(function (x){ return x.type === "shape"; })[0]);
   if (types.illust) h += sec("イラスト", '<div class="row"><button class="btn sm" type="button" data-act="replace-ill">絵を入れかえる</button>' +
+    '<button class="btn sm" type="button" data-act="shuffle-ill" title="同じ季節・同じ分類のほかの絵に、おまかせで入れかえます（押すたびに変わります）">おまかせで入れかえ</button>' +
     '<button class="btn sm" type="button" data-k="flip" data-t="illust" data-v="' + !els.filter(function (x){ return x.type === "illust"; })[0].flip + '">左右はんてん</button></div>');
   if (types.photo) h += photoPanel(els.filter(function (x){ return x.type === "photo"; })[0]);
   if (types.deco) h += decoPanel(els.filter(function (x){ return x.type === "deco"; })[0]);
@@ -414,6 +379,7 @@ function doAct(a){
       });
       mv.updateRect(); commit(); renderPanel(); break;
     case "replace-ill": setReplaceMode(true); break;
+    case "shuffle-ill": shuffleIll(); break;
     case "replace-photo": replacePhoto(); break;
   }
 }
@@ -614,22 +580,6 @@ function initAi(){
       .finally(function (){ b.disabled = false; b.textContent = "つなぐ"; });
   });
   $("key-clear").addEventListener("click", function (){ api("/api/key/clear").then(function (c){ showConn(c); toast("キーを消しました。"); }); });
-}
-function drawIllust(){
-  var what = $("draw-what").value.trim();
-  if (!what){ toast("どんな絵がほしいか書いてください。"); return; }
-  var b = $("draw-go"); b.disabled = true; b.textContent = "描いています…";
-  $("draw-grid").innerHTML = '<p class="hint">AIが描いています。30秒ほどかかります…</p>';
-  api("/api/illust/draw", {what: what}).then(function (r){
-    var svgs = (r.svgs || []).map(cleanSvg).filter(Boolean);
-    $("draw-grid").innerHTML = svgs.map(function (s){ return '<button type="button" class="tile ill" data-svg="1" draggable="true" title="押すと紙に入ります">' + s.replace("<svg ", '<svg preserveAspectRatio="xMidYMid meet" ') + "</button>"; }).join("") +
-      (r.cost ? '<p class="hint" style="grid-column:1/-1">この絵の料金：' + fmtCost(r.cost.usd) + "</p>" : "");
-    if (r.usage) showUsage(r.usage);
-    drawn = svgs.concat(drawn).slice(0, 60);
-    idbPut("drawn", drawn).catch(function (){});
-  }).catch(function (e){
-    $("draw-grid").innerHTML = '<p class="hint err">' + esc(e.message) + "</p>";
-  }).finally(function (){ b.disabled = false; b.textContent = "描く"; refreshUsage(); });
 }
 
 /* ---------------- 見本のページ ---------------- */

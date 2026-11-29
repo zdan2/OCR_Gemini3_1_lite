@@ -13,10 +13,13 @@ APIキーはこのプロセスだけが持ち、ブラウザには一切渡さ�
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import re
+import secrets
 import sys
+import time
 import threading
 import traceback
 import webbrowser
@@ -343,6 +346,70 @@ def api_clear_key(_payload):
     return api_config({})
 
 
+# ---------------------------------------------------------------- 自作のイラスト
+# 画面で縮めて背景を抜いた PNG を data/illust/<id>.png に置く。名前は index.json。（おたより工房から写した）
+
+ILLUST = DATA / "illust"
+ILLUST_INDEX = ILLUST / "index.json"
+ILLUST_MAX_BYTES = 3 * 1024 * 1024
+_PNG_PREFIX = "data:image/png;base64,"
+
+
+def _illust_index() -> dict:
+    if not ILLUST_INDEX.exists():
+        return {}
+    try:
+        data = json.loads(ILLUST_INDEX.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except json.JSONDecodeError:
+        return {}
+
+
+def _illust_list():
+    items = []
+    for ident, name in _illust_index().items():
+        path = ILLUST / f"{ident}.png"
+        if path.exists():
+            items.append({"id": ident, "name": name,
+                          "src": _PNG_PREFIX + base64.b64encode(path.read_bytes()).decode("ascii")})
+    return {"items": items}
+
+
+def api_illust_list(_payload):
+    return _illust_list()
+
+
+def api_illust_add(payload):
+    src = str(payload.get("src") or "")
+    if not src.startswith(_PNG_PREFIX):
+        raise RuntimeError("イラストを読みとれませんでした。")
+    try:
+        raw = base64.b64decode(src[len(_PNG_PREFIX):], validate=True)
+    except ValueError:
+        raise RuntimeError("イラストを読みとれませんでした。")
+    if not raw.startswith(b"\x89PNG") or len(raw) > ILLUST_MAX_BYTES:
+        raise RuntimeError("イラストが大きすぎるか、形式がちがいます。")
+    name = re.sub(r"\s+", " ", str(payload.get("name") or "")).strip()[:20] or "じぶんの絵"
+    ILLUST.mkdir(parents=True, exist_ok=True)
+    ident = time.strftime("%Y%m%d%H%M%S") + secrets.token_hex(3)
+    (ILLUST / f"{ident}.png").write_bytes(raw)
+    index = _illust_index()
+    index[ident] = name
+    ILLUST_INDEX.write_text(json.dumps(index, ensure_ascii=False, indent=1), encoding="utf-8")
+    return _illust_list()
+
+
+def api_illust_del(payload):
+    ident = str(payload.get("id") or "")
+    if not re.fullmatch(r"[0-9a-f]{20}", ident):
+        raise RuntimeError("そのイラストは見つかりません。")
+    index = _illust_index()
+    index.pop(ident, None)
+    ILLUST_INDEX.write_text(json.dumps(index, ensure_ascii=False, indent=1), encoding="utf-8")
+    (ILLUST / f"{ident}.png").unlink(missing_ok=True)
+    return _illust_list()
+
+
 # ---------------------------------------------------------------- AIに描いてもらう絵
 # AIが返した SVG は、図形と塗りだけに組み直してから画面へ返す（スクリプトや外への参照は残さない）。
 
@@ -648,6 +715,10 @@ def ai_system() -> str:
     groups = {}
     for key, cat, name in c["illusts"]:
         groups.setdefault(cat, []).append(f"{key}:{name}")
+    # 先生が足した絵（じぶんの絵）。足すたびに変わるので、キャッシュはそのとき作りなおしになる
+    for ident, name in _illust_index().items():
+        if (ILLUST / f"{ident}.png").exists():
+            groups.setdefault("じぶんの絵", []).append(f"u_{ident}:{name}")
     return fill(read_prompt("ai"), {
         "FONTS": "、".join(f"{k}={n}" for k, n in c["fonts"]),
         "DECOS": "、".join(f"{k}={n}" for k, n in c["decos"]),
@@ -749,6 +820,9 @@ ROUTES = {
     "/api/key": api_set_key,
     "/api/key/clear": api_clear_key,
     "/api/illust/draw": api_illust_draw,
+    "/api/illust/list": api_illust_list,
+    "/api/illust/add": api_illust_add,
+    "/api/illust/del": api_illust_del,
     "/api/form/config": api_form_config,
     "/api/form/fetch": api_form_fetch,
     "/api/ai": api_ai,

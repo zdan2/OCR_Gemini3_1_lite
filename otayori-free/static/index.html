@@ -57,6 +57,7 @@
     <div class="tabbody" id="tab-illust" hidden>
       <input type="search" id="ill-q" placeholder="さがす（例：さくら、くま）">
       <div class="chips" id="ill-cats"></div>
+      <div id="ill-tools"></div>
       <div class="grid ill" id="ill-grid"></div>
       <details class="draw" id="ill-draw">
         <summary>AIに描いてもらう</summary>
@@ -172,6 +173,7 @@
 <div class="toast" id="toast" hidden></div>
 <input type="file" id="file-open" accept=".json,application/json" hidden>
 <input type="file" id="file-photo" accept="image/*" multiple hidden>
+<input type="file" id="file-mine" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
 
 <script src="https://cdn.jsdelivr.net/npm/moveable@0.53.0/dist/moveable.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/selecto@1.26.3/dist/selecto.min.js"></script>
@@ -184,6 +186,7 @@
 <script src="/static/interact.js"></script>
 <script src="/static/form.js"></script>
 <script src="/static/ai.js"></script>
+<script src="/static/illpick.js"></script>
 <script src="/static/ui.js"></script>
 </body>
 </html>

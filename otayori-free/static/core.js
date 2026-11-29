@@ -256,7 +256,8 @@ function cleanEl(e){
                   radius: num(e.frame.radius, 6, 0, 200)};
     }
   } else if (e.type === "illust"){
-    el.key = typeof e.key === "string" && window.ILL && ILL[e.key] ? e.key : "";
+    // u_… は先生が足した絵（じぶんの絵）。一覧はあとでサーバから届くので、まだ ILL になくても残す
+    el.key = typeof e.key === "string" && window.ILL && (ILL[e.key] || /^u_[0-9a-f]{20}$/.test(e.key)) ? e.key : "";
     el.svg = e.svg ? cleanSvg(e.svg) : "";
     el.flip = !!e.flip;
     if (!el.key && !el.svg) return null;
