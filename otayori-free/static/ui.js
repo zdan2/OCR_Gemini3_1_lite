@@ -170,6 +170,7 @@ function numIn(k, t, value, o){
 function sec(title, body, cls){ return '<section class="psec ' + (cls || "") + '"><h3>' + title + "</h3>" + body + "</section>"; }
 
 function renderPanel(){
+  if (window.aiRenderSel) aiRenderSel();
   var p = $("props"), els = selEls();
   if (!els.length){ p.innerHTML = pagePanel(); return; }
   var e = els[0], types = {};
@@ -588,10 +589,12 @@ function api(path, body){
 }
 function showConn(c){
   aiConfig = c;
+  if (c && c.usage && window.showUsage) showUsage(c.usage);
   if (c && c.form && !showConn.formDone){ showConn.formDone = true; formShowConfig(c.form); if (formConfigured) formFetch(true); }
   var b = $("conn");
   b.classList.toggle("ok", !!(c && c.hasKey));
-  b.textContent = c && c.hasKey ? "AI ● つながっています" : "AI ○ つながっていません";
+  b.textContent = c && c.hasKey ? "AI ●" : "AI ○ キー未設定";
+  b.title = c && c.hasKey ? "AIにつながっています（押すとキーの設定）" : "AIにつながっていません。押してキーを設定してください";
   $("key-status").textContent = c ? (c.hasKey ? "いまのキー：" + (c.keyHint || (c.keySource === "env" ? "環境変数" : "そのほか")) : (c.message || "キーがまだありません。")) : "";
 }
 function initAi(){
@@ -619,12 +622,14 @@ function drawIllust(){
   $("draw-grid").innerHTML = '<p class="hint">AIが描いています。30秒ほどかかります…</p>';
   api("/api/illust/draw", {what: what}).then(function (r){
     var svgs = (r.svgs || []).map(cleanSvg).filter(Boolean);
-    $("draw-grid").innerHTML = svgs.map(function (s){ return '<button type="button" class="tile ill" data-svg="1" draggable="true" title="押すと紙に入ります">' + s.replace("<svg ", '<svg preserveAspectRatio="xMidYMid meet" ') + "</button>"; }).join("");
+    $("draw-grid").innerHTML = svgs.map(function (s){ return '<button type="button" class="tile ill" data-svg="1" draggable="true" title="押すと紙に入ります">' + s.replace("<svg ", '<svg preserveAspectRatio="xMidYMid meet" ') + "</button>"; }).join("") +
+      (r.cost ? '<p class="hint" style="grid-column:1/-1">この絵の料金：' + fmtCost(r.cost.usd) + "</p>" : "");
+    if (r.usage) showUsage(r.usage);
     drawn = svgs.concat(drawn).slice(0, 60);
     idbPut("drawn", drawn).catch(function (){});
   }).catch(function (e){
     $("draw-grid").innerHTML = '<p class="hint err">' + esc(e.message) + "</p>";
-  }).finally(function (){ b.disabled = false; b.textContent = "描く"; });
+  }).finally(function (){ b.disabled = false; b.textContent = "描く"; refreshUsage(); });
 }
 
 /* ---------------- 見本のページ ---------------- */
@@ -671,7 +676,7 @@ function start(){
   if (!window.Moveable || !window.Selecto){
     document.body.insertAdjacentHTML("afterbegin", '<div class="fatal">動かすための部品（Moveable）が読みこめませんでした。インターネットにつながっているか確かめて、ページを読みこみなおしてください。</div>');
   }
-  initAddPanel(); initForm(); initPanel(); initTopbar(); initPageBar(); initRtBar(); initTextEditing(); initKeys(); initClipboard(); initAi();
+  initAddPanel(); initForm(); initAi2(); initPanel(); initTopbar(); initPageBar(); initRtBar(); initTextEditing(); initKeys(); initClipboard(); initAi();
   idbGet("current").then(function (s){
     var raw = null;
     try { raw = s ? JSON.parse(s) : null; } catch (e){}

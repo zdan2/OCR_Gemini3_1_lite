@@ -25,6 +25,8 @@
     <button class="btn sm" id="zoom-in" type="button" title="大きく見る（Ctrl+＋）">＋</button>
     <button class="btn sm" id="zoom-fit" type="button" title="画面に合わせる（Ctrl+0）">ぴったり</button>
   </div>
+  <button class="usagechip" id="usage-chip" type="button" title="AIに使った料金のめやす（押すとくわしく）">今月 —</button>
+  <button class="btn ai" id="btn-ai" type="button" title="文を考える・縮める、イラストを盛る、下書き、講評">✨ AIにたのむ</button>
   <div class="spacer"></div>
   <span class="savestate" id="savestate"></span>
   <div class="menuwrap">
@@ -113,6 +115,45 @@
   <div class="rtrow"><span id="rt-markers"></span><label class="lbl" title="ほかの色">色<input type="color" id="rt-color" value="#e8615f"></label></div>
 </div>
 
+<!-- AIの手伝い -->
+<div class="aipanel" id="aipanel" hidden>
+  <div class="aip-head"><b>✨ AIの手伝い</b><button type="button" id="ai-close" title="とじる">×</button></div>
+  <div class="ai-usage" id="ai-usage"></div>
+  <p class="hint">AIは紙面を作りなおさず、「足す・書きかえる・動かす」だけを返します。当てたあとも自由に動かせて、「とりけす」で1回でもどせます。</p>
+
+  <section class="aisec" id="ai-text" hidden>
+    <h4>えらんだ文字の枠</h4>
+    <div class="hint" id="ai-textinfo"></div>
+    <div class="row"><input type="number" id="ai-fitn" min="10" step="10"> 字に <button class="btn sm" type="button" data-ai="fit">縮める</button>
+      <button class="btn sm" type="button" data-ai="soften">やさしく言いかえる</button></div>
+    <div class="row"><input type="text" id="ai-theme" placeholder="テーマ（例：12月の生活発表会）"><button class="btn sm" type="button" data-ai="write">文を考える</button></div>
+  </section>
+  <p class="hint" id="ai-notext">文字の枠を1つえらぶと、字数に合わせて縮める・言いかえる・文を考える、ができます。</p>
+
+  <section class="aisec">
+    <h4>この紙面</h4>
+    <div class="row"><input type="text" id="ai-illust-hint" placeholder="（あれば）例：冬らしく、クリスマス多め"></div>
+    <div class="row"><button class="btn sm" type="button" data-ai="illust">空いた所にイラストとかざりを盛る</button></div>
+    <div class="row"><button class="btn sm" type="button" data-ai="review">紙面を見て講評してもらう</button></div>
+  </section>
+
+  <section class="aisec">
+    <h4>下書きを作る（新しいページ）</h4>
+    <textarea id="ai-brief" rows="4" placeholder="例：12月のクラスだより。生活発表会（12日）の練習の様子、かぜの予防、冬休みのお知らせ。"></textarea>
+    <div class="row"><button class="btn primary sm" type="button" data-ai="draft">下書きを作る</button></div>
+  </section>
+
+  <section class="aisec">
+    <h4>なんでもたのむ</h4>
+    <textarea id="ai-ask" rows="3" placeholder="例：見出しをもっと目立たせて／右下にクリスマスのかざりを足して"></textarea>
+    <div class="row"><button class="btn sm" type="button" data-ai="ask">たのむ</button></div>
+  </section>
+
+  <div class="ai-status" id="ai-status" hidden></div>
+  <div class="row"><button class="btn ghost sm" type="button" id="ai-cancel" hidden>とりやめる</button></div>
+  <div class="ai-out" id="ai-out" hidden></div>
+</div>
+
 <div class="modal" id="dlg-key" hidden>
   <div class="dlg">
     <h2>AIにつなぐ</h2>
@@ -142,6 +183,7 @@
 <script src="/static/core.js"></script>
 <script src="/static/interact.js"></script>
 <script src="/static/form.js"></script>
+<script src="/static/ai.js"></script>
 <script src="/static/ui.js"></script>
 </body>
 </html>

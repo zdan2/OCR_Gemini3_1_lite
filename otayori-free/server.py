@@ -119,7 +119,8 @@ def fill(template: str, values: dict) -> str:
 NEED_KEY = "APIキーが使えませんでした。左上の「AI」を押して、キーを設定してください。"
 
 
-def ask(messages, *, model: str, effort: str = "high", max_tokens: int = 16000, system: str | None = None) -> str:
+def ask(messages, *, model: str, effort: str = "high", max_tokens: int = 16000, system: str | None = None,
+        meter: dict | None = None, task: str = "") -> str:
     """Claude に投げて本文テキストを返す。長い出力でも落ちないよう streaming を使う。"""
     client = get_client()
     kwargs = {
@@ -141,6 +142,9 @@ def ask(messages, *, model: str, effort: str = "high", max_tokens: int = 16000, 
         if "authentication" in str(exc).lower():
             raise RuntimeError(NEED_KEY) from exc
         raise
+    rec = record_usage(message, task or "ask")
+    if meter is not None:
+        meter.update(rec)
     if message.stop_reason == "refusal":
         raise RuntimeError("この内容には答えられませんでした。")
     text = "".join(b.text for b in message.content if b.type == "text")
@@ -179,6 +183,105 @@ def pick_effort(payload: dict, fallback: str = "high") -> str:
     return effort if effort in EFFORTS else fallback
 
 
+# ---------------------------------------------------------------- 料金のめやす
+#
+# 返事についてくる使ったトークン数（usage）に、公開されている1トークンあたりの値段をかけて計算する。
+# 請求そのものではない（請求は Anthropic の Console で確かめる）。合計は data/usage.json に足していく。
+
+# モデル: (入力, 出力, キャッシュ読み, キャッシュ書き 5分) いずれも 100万トークンあたりのドル
+PRICES = {
+    "claude-opus-5-5": (4.0, 20.0, 0.20, 5.0),
+    "claude-sonnet-5-5": (2.0, 10.0, 0.10, 2.5),
+    "claude-haiku-5-5": (0.10, 0.50, 0.01, 0.125),
+    "claude-fable-5-2": (8.0, 40.0, 0.20, 10.0),
+    "claude-opus-5": (5.0, 25.0, 0.50, 6.25),
+    "claude-opus-4-8": (5.0, 25.0, 0.50, 6.25),
+    "claude-sonnet-5": (2.0, 10.0, 0.20, 2.5),
+}
+USAGE_FILE = DATA / "usage.json"
+_usage_lock = threading.Lock()
+
+
+def _tok(obj, name):
+    v = getattr(obj, name, None)
+    if v is None and isinstance(obj, dict):
+        v = obj.get(name)
+    return int(v or 0)
+
+
+def cost_of(message) -> dict:
+    """1回の返事の料金のめやす。代わりのモデルに回ったときは、回数ごと（iterations）にそのモデルの値段で数える。"""
+    usage = message.usage
+    parts = []
+    for it in (getattr(usage, "iterations", None) or []):
+        if _tok(it, "input_tokens") or _tok(it, "output_tokens"):
+            parts.append((getattr(it, "model", None) or message.model, it))
+    if not parts:
+        parts = [(message.model, usage)]
+    total = {"usd": 0.0, "input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "models": []}
+    for model, u in parts:
+        price = PRICES.get(str(model), PRICES["claude-opus-5-5"])
+        i, o = _tok(u, "input_tokens"), _tok(u, "output_tokens")
+        cr, cw = _tok(u, "cache_read_input_tokens"), _tok(u, "cache_creation_input_tokens")
+        total["usd"] += (i * price[0] + o * price[1] + cr * price[2] + cw * price[3]) / 1_000_000
+        total["input"] += i; total["output"] += o; total["cache_read"] += cr; total["cache_write"] += cw
+        if model not in total["models"]:
+            total["models"].append(str(model))
+    total["usd"] = round(total["usd"], 6)
+    return total
+
+
+def read_usage() -> dict:
+    try:
+        data = json.loads(USAGE_FILE.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return data
+    except (OSError, ValueError):
+        pass
+    return {"total_usd": 0.0, "calls": 0, "months": {}, "since": ""}
+
+
+def usage_summary(data=None) -> dict:
+    from datetime import datetime, timedelta, timezone
+    data = data or read_usage()
+    month = datetime.now(timezone(timedelta(hours=9))).strftime("%Y-%m")
+    m = data.get("months", {}).get(month, {"usd": 0.0, "calls": 0})
+    return {"total_usd": round(data.get("total_usd", 0.0), 6), "calls": data.get("calls", 0),
+            "month": month, "month_usd": round(m.get("usd", 0.0), 6), "month_calls": m.get("calls", 0),
+            "since": data.get("since", "")}
+
+
+def record_usage(message, task: str) -> dict:
+    """料金を足して、{cost, usage} を返す。記録に失敗しても AI の返事は返す。"""
+    from datetime import datetime, timedelta, timezone
+    cost = cost_of(message)
+    now = datetime.now(timezone(timedelta(hours=9)))
+    with _usage_lock:
+        data = read_usage()
+        data["total_usd"] = data.get("total_usd", 0.0) + cost["usd"]
+        data["calls"] = data.get("calls", 0) + 1
+        data["since"] = data.get("since") or now.strftime("%Y-%m-%d")
+        m = data.setdefault("months", {}).setdefault(now.strftime("%Y-%m"), {"usd": 0.0, "calls": 0})
+        m["usd"] += cost["usd"]; m["calls"] += 1
+        data["last"] = {"time": now.strftime("%Y-%m-%dT%H:%M:%S"), "task": task, **cost}
+        try:
+            DATA.mkdir(exist_ok=True)
+            USAGE_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        except OSError:
+            pass
+    return {"cost": cost, "usage": usage_summary(data)}
+
+
+def api_usage(payload):
+    if payload.get("reset"):
+        with _usage_lock:
+            try:
+                USAGE_FILE.unlink(missing_ok=True)
+            except OSError:
+                pass
+    return usage_summary()
+
+
 # ---------------------------------------------------------------- キー
 
 def api_config(_payload):
@@ -208,6 +311,7 @@ def api_config(_payload):
         "keyHint": ("…" + saved[-4:]) if saved else "",
         "message": message,
         "form": form_info(),
+        "usage": usage_summary(),
     }
 
 
@@ -300,13 +404,14 @@ def api_illust_draw(payload):
     if len(what) > 80:
         raise RuntimeError("80字までにしてください。")
     prompt = fill(read_prompt("draw"), {"WHAT": what})
+    meter = {}
     data = parse_json(ask([{"role": "user", "content": prompt}], model=pick_model(payload),
-                          effort=pick_effort(payload, "high"), max_tokens=16000))
+                          effort=pick_effort(payload, "high"), max_tokens=16000, meter=meter, task="draw"))
     raw = data.get("svgs") if isinstance(data, dict) else data
     svgs = [s for s in (clean_svg(str(x)) for x in (raw or [])[:4]) if s]
     if not svgs:
         raise RuntimeError("うまく描けませんでした。言いかえて、もう一度お試しください。")
-    return {"svgs": svgs}
+    return {"svgs": svgs, **meter}
 
 
 # ---------------------------------------------------------------- Googleフォーム連携
@@ -468,6 +573,177 @@ def api_form_fetch(_payload):
 
 
 
+# ---------------------------------------------------------------- AIの手伝い（操作の一覧を返させる）
+#
+# AI には紙面をまるごと返させない。「部品を足す・動かす・文を書きかえる…」という操作の一覧だけを、
+# 構造化出力（JSON スキーマ）で返させる。画面がひとつずつ検査してから当てる。
+
+_CATALOG = None
+
+
+def catalog():
+    """イラスト・かざり・図形・字の形の一覧を、static の JS から読みとる（画面と同じものを使うため）。"""
+    global _CATALOG
+    if _CATALOG is not None:
+        return _CATALOG
+    illusts = []   # (key, 分類, 名前)
+    text = (STATIC / "illust.js").read_text(encoding="utf-8")
+    for m in re.finditer(r"^(\w+):\['([^']*)','([^']*)'", text, re.M):
+        illusts.append((m.group(1), m.group(2), m.group(3)))
+    fluent = (STATIC / "illust_fluent.js").read_text(encoding="utf-8")
+    start = fluent.find("var F = ")
+    end = fluent.find("};", start)
+    if start >= 0 and end > start:
+        try:
+            for k, v in json.loads(fluent[start + 8:end + 1]).items():
+                illusts.append((k, v[0], v[1]))
+        except (ValueError, IndexError):
+            pass
+    shapes_js = (STATIC / "shapes.js").read_text(encoding="utf-8")
+    fonts = re.findall(r'^\s*\["(\w+)",\s*"([^"]+)"', shapes_js, re.M)
+    sec = shapes_js[shapes_js.find("var SHAPES"):shapes_js.find("var SHAPE_KEYS")]
+    shapes = re.findall(r'^\s*(\w+):\s*\{name: "([^"]+)"\}', sec, re.M)
+    sec = shapes_js[shapes_js.find("var DECOS"):shapes_js.find("var DECO_KEYS")]
+    decos = re.findall(r'^\s*(\w+):\s*\{name: "([^"]+)"', sec, re.M)
+    _CATALOG = {"illusts": illusts, "fonts": fonts, "shapes": shapes, "decos": decos}
+    return _CATALOG
+
+
+# 省いてよい値は null ではなく空文字・0 で表す（JSON スキーマの anyOf を増やさないため）。画面側で「標準」に読みかえる
+def _nstr():
+    return {"type": "string"}
+
+
+def _nnum():
+    return {"type": "number"}
+
+
+def _nenum(values):
+    # 選べる値はプロンプトに書き、ここでは文字列とだけ決める（列挙を入れると文法が大きくなりすぎて 400 になる）。
+    # 知らない値は画面側の検査で「標準」に読みかえるか、当てずに知らせる
+    return {"type": "string"}
+
+
+def _obj(props):
+    return {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}
+
+
+def ops_schema():
+    """操作はひとつの平らな形にする（種類ごとの形を anyOf で並べると、文法が大きすぎて 400 になる）。
+    使わない欄は ""・0・[] でうめさせ、どの欄を読むかは op ごとに画面側で決める。"""
+    num, st = {"type": "number"}, {"type": "string"}
+    op = _obj({
+        "op": {"type": "string", "enum": ["add_text", "add_illust", "add_deco", "add_shape", "set_text", "set_size",
+                                         "move", "resize", "remove", "group", "set_bg"]},
+        "id": st, "page": st, "x": num, "y": num, "w": num, "h": num, "rotate": num,
+        "text": st, "role": st, "font": st, "size": num, "color": st, "align": st, "frame": st,
+        "fill": st, "stroke": st, "key": st, "kind": st, "pattern": st,
+        "ids": {"type": "array", "items": st},
+    })
+    return _obj({"message": st, "ops": {"type": "array", "items": op}})
+
+
+def ai_system() -> str:
+    c = catalog()
+    groups = {}
+    for key, cat, name in c["illusts"]:
+        groups.setdefault(cat, []).append(f"{key}:{name}")
+    return fill(read_prompt("ai"), {
+        "FONTS": "、".join(f"{k}={n}" for k, n in c["fonts"]),
+        "DECOS": "、".join(f"{k}={n}" for k, n in c["decos"]),
+        "SHAPES": "、".join(f"{k}={n}" for k, n in c["shapes"]),
+        "ILLUSTS": "\n".join(f"［{cat}］" + " ".join(items) for cat, items in groups.items()),
+    })
+
+
+AI_TASKS = {
+    # 依頼の種類: (考える量, 依頼の前置き)
+    "ask": ("medium", "先生からの依頼です。"),
+    "draft": ("high", "先生が伝えたいことをもとに、指定のページに、おたよりの最初の下書き（ざっくりした配置）を作ってください。"
+                      "題字・見出し・本文の枠を置き、文の下書きを書き、イラストとかざりもたっぷり盛ってください。"
+                      "見出し・本文・イラストのかたまりは group でまとめてください。先生はあとで自由に動かします。"),
+    "write": ("medium", "えらばれた文字の枠に、見出しと本文の下書きを書いてください（set_text）。"
+                        "枠に入らないときは、見出し用の枠を add_text で足してもかまいません。"),
+    "fit": ("medium", "えらばれた文字の枠の文を、指定の字数に収まるよう縮めてください（set_text）。"
+                      "言いたいことの順番と、子どもの具体的な様子は残し、前置き・くり返し・なくても通じる言葉を削ります。"),
+    "illust": ("medium", "紙面に合うイラストとかざりを「空いている場所」に盛ってください（add_illust・add_deco）。"
+                         "季節や内容に合うものを選び、同じ絵ばかりにならないようにします。既にある部品は動かしません。"),
+    "review": ("high", "紙面の画像と情報を見て、保護者に読みやすく、にぎやかでかわいい紙面になっているか講評してください。"
+                       "message に良い所と直すとよい所を、短い箇条書きで書いてください（全体で 400 字くらいまで）。"
+                       "すぐ直せる具体的な提案は ops に入れてください（先生が見て、当てるかどうか決めます）。"),
+}
+
+
+def api_ai(payload):
+    task = str(payload.get("task") or "ask")
+    if task not in AI_TASKS:
+        raise RuntimeError("頼みごとの種類がわかりません。")
+    effort, lead = AI_TASKS[task]
+    instruction = str(payload.get("instruction") or "").strip()[:2000]
+    if task in ("ask", "draft") and not instruction:
+        raise RuntimeError("何をしてほしいか書いてください。")
+    context = payload.get("context")
+    if not isinstance(context, dict):
+        raise RuntimeError("紙面の情報が送られてきませんでした。")
+    text = (f"# 依頼\n{lead}\n" + (f"\n{instruction}\n" if instruction else "") +
+            "\n# 紙面の情報（JSON）\n" + json.dumps(context, ensure_ascii=False))
+    content = []
+    image = str(payload.get("image") or "")
+    if image.startswith("data:image/jpeg;base64,") and len(image) < 6_000_000:
+        content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                                    "data": image.split(",", 1)[1]}})
+    content.append({"type": "text", "text": text})
+
+    client = get_client()
+    import anthropic
+    try:
+        # 構造化出力で、操作の一覧の形を保証させる。長くなるので streaming で受ける。
+        # 安全のための判定で断られたときは、サーバ側で別のモデルに回す（fallbacks）
+        with client.beta.messages.stream(
+            model=pick_model(payload),
+            max_tokens=32000,
+            system=[{"type": "text", "text": ai_system(), "cache_control": {"type": "ephemeral"}}],
+            messages=[{"role": "user", "content": content}],
+            thinking={"type": "adaptive"},
+            output_config={"effort": pick_effort(payload, effort),
+                           "format": {"type": "json_schema", "schema": ops_schema()}},
+            betas=["server-side-fallback-2026-07-01"],
+            fallbacks="default",
+        ) as stream:
+            message = stream.get_final_message()
+    except anthropic.AuthenticationError as exc:
+        raise RuntimeError(NEED_KEY) from exc
+    except anthropic.RateLimitError as exc:
+        raise RuntimeError("いま混みあっています。少しおいてから、もう一度お試しください。") from exc
+    except anthropic.APIConnectionError as exc:
+        raise RuntimeError("Anthropic につながりませんでした。インターネットの接続を確かめてください。") from exc
+    except TypeError as exc:
+        if "authentication" in str(exc).lower():
+            raise RuntimeError(NEED_KEY) from exc
+        raise
+    meter = record_usage(message, task)   # 断られても、途中で切れても料金はかかるので先に記録する
+    if message.stop_reason == "refusal":
+        raise RuntimeError("この内容には答えられませんでした。言いかえて、もう一度お試しください。")
+    if message.stop_reason == "max_tokens":
+        raise RuntimeError("返事が長くなりすぎて途中で切れました。頼む範囲をせまくして、もう一度お試しください。")
+    raw = next((b.text for b in message.content if b.type == "text"), "")
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("返事の形がくずれていて読み取れませんでした。もう一度お試しください。") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("ops"), list):
+        raise RuntimeError("返事の形がくずれていて読み取れませんでした。もう一度お試しください。")
+    # 「AIの直しが当たらない」ときに確かめられるよう、最後の1回だけ控えておく（data/ は git に入らない）
+    try:
+        DATA.mkdir(exist_ok=True)
+        (DATA / "last_ai.json").write_text(json.dumps(
+            {"task": task, "instruction": instruction, "context": context, "reply": data},
+            ensure_ascii=False, indent=1), encoding="utf-8")
+    except OSError:
+        pass
+    return {"message": str(data.get("message") or ""), "ops": data["ops"][:200], "model": message.model, **meter}
+
+
 ROUTES = {
     "/api/config": api_config,
     "/api/key": api_set_key,
@@ -475,6 +751,8 @@ ROUTES = {
     "/api/illust/draw": api_illust_draw,
     "/api/form/config": api_form_config,
     "/api/form/fetch": api_form_fetch,
+    "/api/ai": api_ai,
+    "/api/usage": api_usage,
 }
 
 CONTENT_TYPES = {
