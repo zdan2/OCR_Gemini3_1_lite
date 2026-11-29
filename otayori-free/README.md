@@ -21,7 +21,7 @@ Dockge のスタック `otayori-free` に置き、Tailscale のサイドカー�
 
 - 開く: `https://otayori-free.<tailnet名>.ts.net/`
 - 永続データは `stacks/otayori-free/data/`（APIキー `.env`・料金の記録 `usage.json`・フォームの取り込み先）。上書きしない
-- 反映のしかた: コードだけ送って `docker compose up -d --build --no-deps otayori-free`（Dockge の「更新」と同じ）。tailscale は触らない
+- 反映のしかた: コードだけ送って `docker compose up -d --build --no-deps --force-recreate otayori-free`。tailscale は触らない（`--force-recreate` がないと、作り直したのに古いコンテナのまま動くことがあった）
 - 初回のログイン: `TS_AUTHKEY` を入れないと、tailscale コンテナはログインを1分待って起動し直し、リンクが毎回変わる。
   急がなくてよいよう、スタックを止めて同じ `tailscale/state` を使う一時コンテナで `tailscale up --timeout=0` を走らせ、
   出たリンクで承認してから、スタックを起動しなおす。`TS_EXTRA_ARGS=--reset` は、そのあとの起動で設定のちがいで止まらないためのもの

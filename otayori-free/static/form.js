@@ -44,21 +44,53 @@ function formCount(k, sec){ return fClass(k) >= 0 ? fChars(sec.fields["ねらい
 /* ---------------- 提出から、枠の文字と書式を作る ---------------- */
 var SCHEDULE_LINE = /^\s*[・●○◎\-－]?\s*(?:(\d{1,2})\s*[\/／月]\s*)?(\d{1,2})\s*日?\s*(?:[（(]\s*([^）)]{1,3})\s*[）)])?\s*[:：]?\s*(.+)$/;
 
-/** {text, runs}。クラスは欄ごとに見出しを太字に、予定は日付を太字にする */
+/** クラスの提出を、見出しと本文の組に並べる。
+    「保育①の題名」は見出し、「保育①」はその見出しに付く本文（「その他の題名」と「その他」も同じ）。
+    題名のない「保育②」などは本文だけ。「ねらい」「お知らせ」「お願い」は欄の名前を見出しにする。
+    並びは ねらい → 保育 → 食事 → その他 → お知らせ → お願い（同じ所はフォームの順） */
+function formClassParts(f){
+  var keys = Object.keys(f), TITLE = "の題名";
+  function rank(k){
+    if (k === "ねらい") return 0;
+    if (/^保育/.test(k)) return 1;
+    if (/^食事/.test(k)) return 2;
+    if (/^お知らせ/.test(k)) return 4;
+    if (/^お願い/.test(k)) return 5;
+    return 3;
+  }
+  var bases = [];
+  keys.forEach(function (k){
+    var base = k.slice(-TITLE.length) === TITLE ? k.slice(0, -TITLE.length) : k;
+    if (bases.indexOf(base) < 0) bases.push(base);
+  });
+  return bases.map(function (base, i){ return {base: base, i: i}; })
+    .sort(function (a, b){ return rank(a.base) - rank(b.base) || a.i - b.i; })
+    .map(function (o){
+      var title = String(f[o.base + TITLE] || "").trim().replace(/\s*\n\s*/g, " ");
+      var body = String(f[o.base] || "").trim().replace(/\n\s*\n+/g, "\n");
+      var plain = /^(保育|その他)/.test(o.base);   // 題名で見出しを立てる欄
+      return {title: title, label: title || plain ? "" : o.base, body: body};
+    })
+    .filter(function (p){ return p.title || p.body; });
+}
+
+/** {text, runs}。クラスは題名と欄の名前を見出しに、予定は日付を太字にする */
 function formContent(kubun, sec, color){
   var f = (sec && sec.fields) || {}, accent = color || "#e8615f";
   if (!sec) return {text: FORM_EMPTY, runs: []};
   if (fClass(kubun) >= 0){
-    var keys = Object.keys(f).sort(function (a, b){
-      var x = FORM_PART_ORDER.indexOf(a), y = FORM_PART_ORDER.indexOf(b);
-      return (x < 0 ? 99 : x) - (y < 0 ? 99 : y);
-    });
-    if (!keys.length) return {text: FORM_EMPTY, runs: []};
+    var parts = formClassParts(f);
+    if (!parts.length) return {text: FORM_EMPTY, runs: []};
     var text = "", runs = [];
-    keys.forEach(function (k){
-      runs.push({s: text.length, e: text.length + k.length + 2, b: 1, c: accent});
+    parts.forEach(function (p){
+      // 見出しは色と太字で分かるので、欄のあいだに空行は入れない（紙が限られる）
+      var head = p.title ? "◆ " + p.title : (p.label ? "【" + p.label + "】" : "");
+      if (head){
+        runs.push({s: text.length, e: text.length + head.length, b: 1, c: accent});
+        text += head + "\n";
+      }
       // 紙が限られるので、欄の中の空行はつめる
-      text += "【" + k + "】\n" + f[k].trim().replace(/\n\s*\n+/g, "\n") + "\n";
+      if (p.body) text += p.body + "\n";
     });
     return {text: text.replace(/\n+$/, ""), runs: runs};
   }
