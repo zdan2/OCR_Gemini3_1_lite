@@ -1,0 +1,590 @@
+#!/usr/bin/env python3
+"""おたより自由帳のサーバ。
+
+静的ファイルを配りながら、Claude API への問い合わせを中継する。
+APIキーはこのプロセスだけが持ち、ブラウザには一切渡さない。
+
+    python server.py            # http://127.0.0.1:8788
+    python server.py --port 9000
+
+おたより工房（../otayori）のサーバから、キーの扱いと「AIに描いてもらう絵」を写してある。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+import threading
+import traceback
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import unquote, urlparse
+
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(errors="replace")
+    except Exception:
+        pass
+
+ROOT = Path(__file__).resolve().parent
+STATIC = ROOT / "static"
+PROMPTS = ROOT / "prompts"
+DATA = Path(os.environ.get("OTAYORI_FREE_DATA") or ROOT / "data")
+
+MODELS = [
+    {"id": "claude-opus-5-5", "label": "Opus 5.5（いちばん賢い・既定）"},
+    {"id": "claude-sonnet-5-5", "label": "Sonnet 5.5（速くて安い）"},
+    {"id": "claude-haiku-5-5", "label": "Haiku 5.5（いちばん速い）"},
+]
+DEFAULT_MODEL = MODELS[0]["id"]
+EFFORTS = ["low", "medium", "high", "xhigh", "max"]
+
+_client = None
+_client_lock = threading.Lock()
+
+# 画面から設定したキーの置き場所。data/ は .gitignore 済み。環境変数より優先する。
+ENV_FILE = Path(os.environ.get("OTAYORI_FREE_ENV_FILE") or DATA / ".env")
+KEY_NAME = "ANTHROPIC_API_KEY"
+
+
+def read_saved_key() -> str:
+    if not ENV_FILE.exists():
+        return ""
+    for line in ENV_FILE.read_text(encoding="utf-8").splitlines():
+        name, sep, value = line.partition("=")
+        if sep and name.strip() == KEY_NAME:
+            return value.strip().strip('"').strip("'")
+    return ""
+
+
+def write_saved_key(key: str) -> None:
+    """.env のキーの行だけを書きかえる。空文字なら消す。ほかの行は残す。"""
+    lines = ENV_FILE.read_text(encoding="utf-8").splitlines() if ENV_FILE.exists() else []
+    lines = [l for l in lines if l.partition("=")[0].strip() != KEY_NAME]
+    if key:
+        lines.append(f"{KEY_NAME}={key}")
+    if lines:
+        ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
+        ENV_FILE.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    elif ENV_FILE.exists():
+        ENV_FILE.unlink()
+
+
+def reset_client() -> None:
+    global _client
+    with _client_lock:
+        _client = None
+
+
+def get_client():
+    """Anthropic クライアントを遅延生成する。資格情報が無ければ RuntimeError。"""
+    global _client
+    with _client_lock:
+        if _client is None:
+            try:
+                import anthropic
+            except ImportError as exc:  # pragma: no cover
+                raise RuntimeError(
+                    "anthropic パッケージが入っていません。`pip install anthropic` を実行してください。"
+                ) from exc
+            saved = read_saved_key()
+            try:
+                _client = anthropic.Anthropic(api_key=saved) if saved else anthropic.Anthropic()
+            except Exception as exc:
+                raise RuntimeError(
+                    "APIキーがまだ設定されていません。画面の「AI」から設定してください。"
+                ) from exc
+        return _client
+
+
+def read_prompt(name: str) -> str:
+    """prompts/<name>.txt を毎回読み直す。編集したら次のリクエストから効く。"""
+    path = PROMPTS / f"{name}.txt"
+    if not path.exists():
+        raise RuntimeError(f"プロンプトが見つかりません: {path}")
+    return path.read_text(encoding="utf-8")
+
+
+def fill(template: str, values: dict) -> str:
+    out = template
+    for key, value in values.items():
+        out = out.replace(f"<<{key}>>", str(value))
+    return out
+
+
+NEED_KEY = "APIキーが使えませんでした。左上の「AI」を押して、キーを設定してください。"
+
+
+def ask(messages, *, model: str, effort: str = "high", max_tokens: int = 16000, system: str | None = None) -> str:
+    """Claude に投げて本文テキストを返す。長い出力でも落ちないよう streaming を使う。"""
+    client = get_client()
+    kwargs = {
+        "model": model,
+        "max_tokens": max_tokens,
+        "messages": messages,
+        "thinking": {"type": "adaptive"},
+        "output_config": {"effort": effort},
+    }
+    if system:
+        kwargs["system"] = system
+    import anthropic
+    try:
+        with client.messages.stream(**kwargs) as stream:
+            message = stream.get_final_message()
+    except anthropic.AuthenticationError as exc:
+        raise RuntimeError(NEED_KEY) from exc
+    except TypeError as exc:
+        if "authentication" in str(exc).lower():
+            raise RuntimeError(NEED_KEY) from exc
+        raise
+    if message.stop_reason == "refusal":
+        raise RuntimeError("この内容には答えられませんでした。")
+    text = "".join(b.text for b in message.content if b.type == "text")
+    if not text.strip():
+        raise RuntimeError("返事が空でした。もう一度お試しください。")
+    return text
+
+
+_FENCE = re.compile(r"```(?:json)?\s*(.+?)\s*```", re.S)
+
+
+def parse_json(text: str):
+    candidates = [text.strip()]
+    fence = _FENCE.search(text)
+    if fence:
+        candidates.append(fence.group(1).strip())
+    for opener, closer in (("{", "}"), ("[", "]")):
+        start, end = text.find(opener), text.rfind(closer)
+        if start != -1 and end > start:
+            candidates.append(text[start: end + 1])
+    for candidate in candidates:
+        try:
+            return json.loads(candidate)
+        except json.JSONDecodeError:
+            continue
+    raise RuntimeError("返事の形がくずれていて読み取れませんでした。もう一度お試しください。")
+
+
+def pick_model(payload: dict) -> str:
+    model = payload.get("model") or DEFAULT_MODEL
+    return model if any(m["id"] == model for m in MODELS) else DEFAULT_MODEL
+
+
+def pick_effort(payload: dict, fallback: str = "high") -> str:
+    effort = payload.get("effort") or fallback
+    return effort if effort in EFFORTS else fallback
+
+
+# ---------------------------------------------------------------- キー
+
+def api_config(_payload):
+    ready, has_key, message = False, False, ""
+    try:
+        client = get_client()
+        ready = True
+        has_key = bool(getattr(client, "api_key", None) or getattr(client, "auth_token", None))
+        if not has_key:
+            message = "APIキーが見つかりませんでした。AIを使うときは、ここからキーを設定してください。"
+    except RuntimeError as exc:
+        message = str(exc)
+    saved = read_saved_key()
+    if saved:
+        source = "screen"
+    elif os.environ.get(KEY_NAME):
+        source = "env"
+    else:
+        source = "other" if has_key else "none"
+    return {
+        "models": MODELS,
+        "defaultModel": DEFAULT_MODEL,
+        "efforts": EFFORTS,
+        "ready": ready,
+        "hasKey": has_key,
+        "keySource": source,
+        "keyHint": ("…" + saved[-4:]) if saved else "",
+        "message": message,
+        "form": form_info(),
+    }
+
+
+def api_set_key(payload):
+    key = str(payload.get("key") or "").strip()
+    if not key:
+        raise RuntimeError("キーを貼りつけてください。")
+    if not key.startswith("sk-ant-") or any(c.isspace() for c in key):
+        raise RuntimeError("「sk-ant-」ではじまるキーを、そのまま貼りつけてください。")
+    import anthropic
+    try:
+        anthropic.Anthropic(api_key=key, max_retries=0, timeout=20).models.list(limit=1)
+    except anthropic.AuthenticationError:
+        raise RuntimeError("このキーでは入れませんでした。コピーし直して、もう一度貼りつけてください。")
+    except anthropic.PermissionDeniedError:
+        raise RuntimeError("このキーには使う権限がありません。Anthropic の画面でキーの状態を確かめてください。")
+    except anthropic.APIConnectionError:
+        raise RuntimeError("Anthropic につながりませんでした。インターネットの接続を確かめてください。")
+    except anthropic.APIStatusError as exc:
+        raise RuntimeError(f"キーを確かめられませんでした（{exc.status_code}）。少しおいてもう一度お試しください。")
+    write_saved_key(key)
+    reset_client()
+    return api_config({})
+
+
+def api_clear_key(_payload):
+    write_saved_key("")
+    reset_client()
+    return api_config({})
+
+
+# ---------------------------------------------------------------- AIに描いてもらう絵
+# AIが返した SVG は、図形と塗りだけに組み直してから画面へ返す（スクリプトや外への参照は残さない）。
+
+_SVG_NS = "{http://www.w3.org/2000/svg}"
+_SVG_TAGS = {"svg", "g", "path", "circle", "ellipse", "rect", "line", "polyline", "polygon"}
+_SVG_ATTRS = {"d", "cx", "cy", "r", "rx", "ry", "x", "y", "x1", "y1", "x2", "y2", "width", "height", "points",
+              "fill", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin", "opacity",
+              "fill-opacity", "stroke-opacity", "fill-rule", "transform"}
+_SVG_VALUE = re.compile(r"^[#A-Za-z0-9 ,.\-()%]*$")
+
+
+def clean_svg(text: str) -> str | None:
+    """許した要素と属性だけで SVG を組み直す。読めなければ None。"""
+    import xml.etree.ElementTree as ET
+    text = (text or "").strip()
+    if not text.startswith("<svg") or len(text) > 60000 or "<!" in text:
+        return None
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError:
+        return None
+    count = 0
+
+    def walk(el):
+        nonlocal count
+        tag = el.tag.replace(_SVG_NS, "")
+        if tag not in _SVG_TAGS:
+            return ""
+        count += 1
+        attrs = []
+        for k, v in el.attrib.items():
+            k = k.replace(_SVG_NS, "")
+            v = v.strip()
+            if k in _SVG_ATTRS and _SVG_VALUE.match(v) and "url" not in v.lower():
+                attrs.append(f'{k}="{v}"')
+        inner = "".join(walk(c) for c in el)
+        if tag == "svg":
+            return inner
+        a = (" " + " ".join(attrs)) if attrs else ""
+        return f"<{tag}{a}>{inner}</{tag}>" if inner else f"<{tag}{a}/>"
+
+    body = walk(root)
+    if count < 2 or not body:
+        return None
+    vb = root.attrib.get("viewBox", "0 0 48 48").split()
+    try:
+        x, y, w, h = (float(n) for n in vb)
+    except ValueError:
+        x, y, w, h = 0.0, 0.0, 48.0, 48.0
+    if w <= 0 or h <= 0:
+        return None
+    return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{x:g} {y:g} {w:g} {h:g}">{body}</svg>'
+
+
+def api_illust_draw(payload):
+    what = re.sub(r"\s+", " ", str(payload.get("what") or "")).strip()
+    if not what:
+        raise RuntimeError("どんな絵がほしいか書いてください。")
+    if len(what) > 80:
+        raise RuntimeError("80字までにしてください。")
+    prompt = fill(read_prompt("draw"), {"WHAT": what})
+    data = parse_json(ask([{"role": "user", "content": prompt}], model=pick_model(payload),
+                          effort=pick_effort(payload, "high"), max_tokens=16000))
+    raw = data.get("svgs") if isinstance(data, dict) else data
+    svgs = [s for s in (clean_svg(str(x)) for x in (raw or [])[:4]) if s]
+    if not svgs:
+        raise RuntimeError("うまく描けませんでした。言いかえて、もう一度お試しください。")
+    return {"svgs": svgs}
+
+
+# ---------------------------------------------------------------- Googleフォーム連携
+#
+# 取り込み先は2通り。どちらも「区分ごとの最新1件」にまとめて画面へ返す。
+#   - apps_script/Code.gs をフォームに置いて出した JSON（おすすめ）
+#   - 回答スプレッドシートを「ウェブに公開」した CSV
+
+FORM_CONFIG = DATA / "form_source.json"
+# 自由帳でまだ設定していないときは、おたより工房の設定をそのまま使う（読むだけ）
+KOBO_FORM_CONFIG = ROOT.parent / "otayori" / "data" / "form_source.json"
+FORM_HOSTS = ("script.google.com", "script.googleusercontent.com", "docs.google.com")
+_LABEL_SUFFIX = re.compile(r"[（(][^（）()]*[)）]\s*$")
+_SHEET_TIME = re.compile(r"^(\d{4})[/-](\d{1,2})[/-](\d{1,2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?")
+
+
+def form_source():
+    """(url, どこの設定か)。自由帳の設定がなければ工房の設定を見る。"""
+    for path, where in ((FORM_CONFIG, "self"), (KOBO_FORM_CONFIG, "kobo")):
+        if path.exists():
+            try:
+                return str(json.loads(path.read_text(encoding="utf-8")).get("url") or ""), where
+            except Exception:
+                continue
+    return "", ""
+
+
+def form_url() -> str:
+    return form_source()[0]
+
+
+def mask_url(url: str) -> str:
+    """画面に出すとき key= の中身は伏せる。"""
+    return re.sub(r"(key=)[^&]+", r"\1••••", url)
+
+
+def short_label(title: str) -> str:
+    """「本文（保健から）」→「本文」、「ねらい（ひよこ）」→「ねらい」。"""
+    return _LABEL_SUFFIX.sub("", title).strip() or title.strip()
+
+
+def sheet_time(value: str) -> str:
+    """「2026/11/8 9:05:03」→「2026-11-08T09:05:03」。読めなければそのまま。"""
+    m = _SHEET_TIME.match(value.strip())
+    if not m:
+        return value.strip()
+    y, mo, d, h, mi, s = m.groups()
+    return f"{y}-{int(mo):02d}-{int(d):02d}T{int(h):02d}:{mi}:{int(s or 0):02d}"
+
+
+def latest_by_kubun(rows):
+    """rows: [(time, {設問タイトル: 回答})] → {区分: {time, fields}}。新しい方が勝つ。"""
+    out = {}
+    for time, answers in rows:
+        kubun = str(answers.get("区分") or "").strip()
+        if not kubun:
+            continue
+        fields = {}
+        for title, value in answers.items():
+            text = str(value or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+            if title == "区分" or not text:
+                continue
+            fields[short_label(title)] = text
+        if kubun not in out or time > out[kubun]["time"]:
+            out[kubun] = {"time": time, "fields": fields}
+    return out
+
+
+def html_text(page: str) -> str:
+    """Google が返したエラーページの、目に見える文字だけを取り出す。"""
+    import html as _html
+    page = re.sub(r"<script.*?</script>|<style.*?</style>", " ", page, flags=re.S | re.I)
+    return re.sub(r"\s+", " ", _html.unescape(re.sub(r"<[^>]+>", " ", page))).strip()
+
+
+def explain_html(page: str, final_url: str) -> str:
+    """JSON のかわりにウェブページが返ってきたとき、何が起きたかを言葉にする。"""
+    host = urlparse(final_url).hostname or ""
+    if host.startswith("accounts.") or "ServiceLogin" in page:
+        return ("ログイン画面が返ってきました。デプロイの「アクセスできるユーザー」を"
+                "「Google アカウントを持つ全員」ではなく「全員」にして、新しいバージョンでデプロイし直してください。")
+    text = re.sub(r"^エラー\s*", "", html_text(page))[:200]
+    if "getResponses" in text and "null" in text:
+        return ("スクリプトがフォームにつながっていません（" + text + "）。"
+                "フォームの編集画面の︙→「スクリプト エディタ」から作り直すか、"
+                "Code.gs の FORM_EDIT_URL にフォームの編集画面の URL を入れて、新しいバージョンでデプロイし直してください。")
+    if "doGet" in text:
+        return "スクリプトに doGet が見つかりません。Code.gs を保存してから、新しいバージョンでデプロイし直してください。"
+    return "Apps Script の実行でエラーになりました：" + (text or "（本文なし）")
+
+
+def parse_form_payload(body: bytes, content_type: str, final_url: str = ""):
+    text = body.decode("utf-8-sig", errors="replace")
+    head = text.lstrip()[:200].lower()
+    if "html" in content_type.lower() or head.startswith("<!doctype") or head.startswith("<html"):
+        raise RuntimeError(explain_html(text, final_url))
+    if head.startswith("{"):
+        data = json.loads(text)
+        if not data.get("ok"):
+            raise RuntimeError(f"フォーム側のエラー: {data.get('error') or '不明'}")
+        rows = [(str(r.get("time") or ""), r.get("answers") or {}) for r in data.get("responses") or []]
+        return {"form": data.get("form") or "", "sections": latest_by_kubun(rows)}
+
+    import csv
+    import io
+    reader = csv.reader(io.StringIO(text))
+    header = next(reader, None)
+    if not header or "区分" not in header:
+        raise RuntimeError("CSV に「区分」の列が見つかりません。回答シートを公開したURLか確かめてください。")
+    rows = []
+    for record in reader:
+        answers = {header[i]: record[i] for i in range(min(len(header), len(record)))}
+        stamp = answers.pop("タイムスタンプ", None) or answers.pop("Timestamp", "") or ""
+        rows.append((sheet_time(stamp), answers))
+    return {"form": "", "sections": latest_by_kubun(rows)}
+
+
+def api_form_config(payload):
+    url = str(payload.get("url") or "").strip()
+    if url:
+        parsed = urlparse(url)
+        if parsed.scheme != "https" or parsed.hostname not in FORM_HOSTS:
+            raise RuntimeError("Google の Apps Script か、公開したスプレッドシートの https の URL を入れてください。")
+        if parsed.hostname == "script.google.com" and parsed.path.endswith("/dev"):
+            raise RuntimeError("/dev はテスト用の URL で、外からは開けません。デプロイで出た /exec の URL を使ってください。")
+        if parsed.hostname == "script.google.com" and "key=" not in (parsed.query or ""):
+            raise RuntimeError("URL の最後に ?key=（スクリプトの KEY と同じ文字列）を付けてください。")
+    FORM_CONFIG.parent.mkdir(parents=True, exist_ok=True)
+    FORM_CONFIG.write_text(json.dumps({"url": url}, ensure_ascii=False), encoding="utf-8")
+    return form_info()
+
+
+def form_info():
+    url, where = form_source()
+    return {"configured": bool(url), "url": mask_url(url), "fromKobo": where == "kobo"}
+
+
+def api_form_fetch(_payload):
+    import urllib.error
+    import urllib.request
+    url = form_url()
+    if not url:
+        raise RuntimeError("まだ取り込み先の URL が設定されていません。")
+    request = urllib.request.Request(url, headers={"User-Agent": "otayori-free/1.0"})
+    try:
+        with urllib.request.urlopen(request, timeout=25) as res:
+            body = res.read(8 * 1024 * 1024)
+            content_type = res.headers.get("Content-Type", "")
+            final_url = res.geturl()
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(f"フォームの取り込みに失敗しました（HTTP {exc.code}）。URL を確かめてください。") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"フォームにつながりませんでした（{exc.reason}）。") from exc
+    data = parse_form_payload(body, content_type, final_url)
+    # コンテナの時計は世界標準時なので、日本時間（夏時間なし）で記録する
+    from datetime import datetime, timedelta, timezone
+    data["fetchedAt"] = datetime.now(timezone(timedelta(hours=9))).strftime("%Y-%m-%dT%H:%M:%S")
+    return data
+
+
+
+ROUTES = {
+    "/api/config": api_config,
+    "/api/key": api_set_key,
+    "/api/key/clear": api_clear_key,
+    "/api/illust/draw": api_illust_draw,
+    "/api/form/config": api_form_config,
+    "/api/form/fetch": api_form_fetch,
+}
+
+CONTENT_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".txt": "text/plain; charset=utf-8",
+    ".ico": "image/x-icon",
+}
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "otayori-free/1.0"
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):
+        sys.stderr.write("  %s\n" % (fmt % args))
+
+    def _send(self, status, body: bytes, content_type: str):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, status, obj):
+        self._send(status, json.dumps(obj, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+
+    def do_GET(self):
+        path = unquote(urlparse(self.path).path)
+        if path in ("/", "/index.html"):
+            path = "/static/index.html"
+        if path == "/api/config":
+            try:
+                self._json(200, api_config({}))
+            except Exception as exc:
+                self._json(500, {"error": str(exc)})
+            return
+        if not path.startswith("/static/"):
+            self._json(404, {"error": "not found"})
+            return
+        target = (STATIC / path[len("/static/"):]).resolve()
+        if not str(target).startswith(str(STATIC.resolve())) or not target.is_file():
+            self._json(404, {"error": "not found"})
+            return
+        self._send(200, target.read_bytes(), CONTENT_TYPES.get(target.suffix, "application/octet-stream"))
+
+    def do_POST(self):
+        path = unquote(urlparse(self.path).path)
+        # 本文は、断るときでも先に読み切る（残すと次のリクエストとして読まれ、キーがログに出る）
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(length) if length > 0 else b""
+        except Exception:
+            self.close_connection = True
+            self._json(400, {"error": "送られてきた内容を読み取れませんでした。"})
+            return
+        handler = ROUTES.get(path)
+        if handler is None:
+            self._json(404, {"error": "not found"})
+            return
+        # ほかのサイトのページから、このサーバのキーを書きかえたり使ったりさせない
+        origin = self.headers.get("Origin")
+        hosts = {self.headers.get("Host"), self.headers.get("X-Forwarded-Host")}
+        if origin and urlparse(origin).netloc not in hosts:
+            self._json(403, {"error": "このページからは使えません。"})
+            return
+        try:
+            payload = json.loads(raw or b"{}")
+        except Exception:
+            self._json(400, {"error": "送られてきた内容を読み取れませんでした。"})
+            return
+        try:
+            self._json(200, handler(payload))
+        except RuntimeError as exc:
+            self._json(400, {"error": str(exc)})
+        except Exception as exc:
+            traceback.print_exc()
+            self._json(500, {"error": f"{type(exc).__name__}: {exc}"})
+
+
+def main():
+    parser = argparse.ArgumentParser(description="おたより自由帳")
+    parser.add_argument("--port", type=int, default=8788)
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--no-open", action="store_true", help="ブラウザを開かない")
+    args = parser.parse_args()
+
+    DATA.mkdir(exist_ok=True)
+    url = f"http://{args.host}:{args.port}/"
+    try:
+        get_client()
+        print("Claude への接続: 準備できています")
+    except RuntimeError as exc:
+        print(f"Claude への接続: まだです。{exc}")
+
+    server = ThreadingHTTPServer((args.host, args.port), Handler)
+    print(f"おたより自由帳 {url}  (止めるには Ctrl+C)")
+    if not args.no_open:
+        threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\n終了します。")
+        server.shutdown()
+
+
+if __name__ == "__main__":
+    main()

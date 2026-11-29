@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>おたより自由帳</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Zen+Kaku+Gothic+New:wght@400;700&family=Zen+Maru+Gothic:wght@400;700&family=Yomogi&family=Hachi+Maru+Pop&family=Klee+One:wght@400;600&family=M+PLUS+Rounded+1c:wght@400;800&family=Kiwi+Maru:wght@400;500&family=Mochiy+Pop+One&family=Potta+One&family=Dela+Gothic+One&family=RocknRoll+One&family=Yusei+Magic&family=Zen+Kurenaido&family=Shippori+Mincho:wght@400;700&family=DotGothic16&family=Reggae+One&display=swap">
+<link rel="stylesheet" href="/static/style.css">
+<style id="pagesize-css"></style>
+</head>
+<body class="show-margin">
+
+<header class="topbar">
+  <div class="brand"><b>おたより自由帳</b></div>
+  <button class="connbtn" id="conn" type="button" title="AIにつなぐキーの設定">AI …</button>
+  <div class="tb-group">
+    <button class="btn" id="btn-undo" type="button" disabled title="もどす（Ctrl+Z）">↶ もどす</button>
+    <button class="btn" id="btn-redo" type="button" disabled title="やりなおす（Ctrl+Y）">↷</button>
+  </div>
+  <div class="tb-group zoom">
+    <button class="btn sm" id="zoom-out" type="button" title="小さく見る（Ctrl+−）">−</button>
+    <span id="zoomval">50%</span>
+    <button class="btn sm" id="zoom-in" type="button" title="大きく見る（Ctrl+＋）">＋</button>
+    <button class="btn sm" id="zoom-fit" type="button" title="画面に合わせる（Ctrl+0）">ぴったり</button>
+  </div>
+  <div class="spacer"></div>
+  <span class="savestate" id="savestate"></span>
+  <div class="menuwrap">
+    <button class="btn" id="btn-file" type="button">ファイル ▾</button>
+    <div class="menu" id="menu-file" hidden>
+      <button type="button" data-file="save">ファイルに保存（Ctrl+S）</button>
+      <button type="button" data-file="open">ファイルをひらく</button>
+      <hr>
+      <button type="button" data-file="sample">見本のページを足す</button>
+      <button type="button" data-file="new">まっさらから作る</button>
+    </div>
+  </div>
+  <button class="btn" id="btn-print" type="button" title="プリンタで「PDFに保存」を選ぶと、文字がきれいなPDFになります">印刷・PDF</button>
+  <button class="btn primary" id="btn-pdf" type="button" title="画像にしてPDFファイルを作ります">PDFファイル</button>
+</header>
+
+<div class="main">
+  <aside class="side left" id="addpanel">
+    <nav class="tabs" id="addtabs">
+      <button type="button" data-tab="text" aria-pressed="true">文字</button>
+      <button type="button" data-tab="illust" aria-pressed="false">イラスト</button>
+      <button type="button" data-tab="photo" aria-pressed="false">写真</button>
+      <button type="button" data-tab="shape" aria-pressed="false">図形</button>
+      <button type="button" data-tab="deco" aria-pressed="false">かざり</button>
+      <button type="button" data-tab="form" aria-pressed="false">フォーム</button>
+    </nav>
+    <div class="tabbody" id="tab-text"></div>
+    <div class="tabbody" id="tab-illust" hidden>
+      <input type="search" id="ill-q" placeholder="さがす（例：さくら、くま）">
+      <div class="chips" id="ill-cats"></div>
+      <div class="grid ill" id="ill-grid"></div>
+      <details class="draw" id="ill-draw">
+        <summary>AIに描いてもらう</summary>
+        <div class="row"><input type="text" id="draw-what" maxlength="80" placeholder="例：どんぐりを持ったりす"><button class="btn primary sm" id="draw-go" type="button">描く</button></div>
+        <div class="grid ill" id="draw-grid"></div>
+      </details>
+    </div>
+    <div class="tabbody" id="tab-photo" hidden>
+      <button class="btn primary wide" id="photo-pick" type="button">写真をえらぶ</button>
+      <p class="hint">写真のファイルを紙の上へ落としても、コピーした画像を Ctrl+V ではりつけても入ります。<br>大きい写真は、ここで長いほうが2000ピクセルになるよう縮めます。</p>
+    </div>
+    <div class="tabbody" id="tab-shape" hidden><div class="grid shp" id="shape-grid"></div>
+      <p class="hint">図形の上に文字の枠をかさねて、まとめてえらんで「グループ」にすると、いっしょに動きます。文字の枠そのものに、図形の「わく」をつけることもできます。</p></div>
+    <div class="tabbody" id="tab-deco" hidden><div class="grid deco" id="deco-grid"></div></div>
+    <div class="tabbody" id="tab-form" hidden>
+      <p class="hint">Googleフォーム「光の原だより 原稿提出」の、<b>区分ごとのいちばん新しい提出</b>を、その区分とつないだ文字の枠に流しこみます。新しい提出が来た枠だけ文字が差し替わり、位置・大きさ・字の形・わくはそのまま残ります。</p>
+      <div class="fcard">
+        <div class="lbl">取り込み先</div>
+        <div class="hint" id="f-current">確かめています…</div>
+        <div class="row"><input type="text" id="f-url" placeholder="https://script.google.com/macros/s/…/exec?key=…"><button class="btn sm" id="f-save" type="button">設定</button></div>
+        <p class="hint">作り方は おたより工房の README「フォーム連携」と apps_script\Code.gs に。空のまま「設定」を押すと外せます。</p>
+      </div>
+      <div class="row"><button class="btn primary" id="f-fetch" type="button" style="flex:1">最新を取り込む</button></div>
+      <div class="row"><button class="btn" id="f-build" type="button" style="flex:1" title="見出し・イラスト・本文の枠を区分ごとに並べた2ページを足します">この内容で紙面を作る</button></div>
+      <label class="chk"><input type="checkbox" id="f-apply" checked> 取り込んだら紙面に入れる</label>
+      <label class="chk">自動で取り込む
+        <select id="f-auto"><option value="0">しない</option><option value="1">1分ごと</option><option value="5">5分ごと</option><option value="15">15分ごと</option></select></label>
+      <div class="hint" id="f-fetched"></div>
+      <table class="subs" id="f-table"></table>
+      <p class="hint">好きな文字の枠をえらんで、右の「フォームとつなぐ」で区分を選んでも流しこめます。</p>
+      <div class="fcard">
+        <div class="lbl">提出のおねがい文</div>
+        <input type="text" id="f-due" placeholder="しめきり（例：11月20日（木））">
+        <div class="row"><button class="btn sm" id="f-remind" type="button">おねがい文を作る</button><button class="btn sm" id="f-remind-copy" type="button" hidden>コピー</button></div>
+        <textarea id="f-remind-out" rows="8" hidden></textarea>
+      </div>
+    </div>
+  </aside>
+
+  <div id="viewport"><div id="pages"></div></div>
+
+  <aside class="side right" id="props"></aside>
+</div>
+
+<!-- 文の一部だけの書式 -->
+<div class="rtbar" id="rtbar" hidden>
+  <div class="rtrow">
+    <button type="button" id="rt-b" aria-pressed="false" title="太字"><b>B</b></button>
+    <select id="rt-font" title="字の形"></select>
+    <button type="button" id="rt-down" title="小さく">A−</button>
+    <input type="number" id="rt-size" min="4" max="400" step="1" title="字の大きさ（pt）">
+    <button type="button" id="rt-up" title="大きく">A＋</button>
+    <button type="button" id="rt-clear" title="えらんだ所の書式をはずす">元にもどす</button>
+  </div>
+  <div class="rtrow" id="rt-colors"></div>
+  <div class="rtrow"><span id="rt-markers"></span><label class="lbl" title="ほかの色">色<input type="color" id="rt-color" value="#e8615f"></label></div>
+</div>
+
+<div class="modal" id="dlg-key" hidden>
+  <div class="dlg">
+    <h2>AIにつなぐ</h2>
+    <p id="key-status" class="hint"></p>
+    <p class="hint">Anthropic の APIキー（<code>sk-ant-</code> ではじまる）を貼りつけて「つなぐ」を押してください。キーはこのパソコンの <code>data/.env</code> にだけ保存し、画面には末尾4文字しか出しません。<br>キーが無くても、AI以外はすべて使えます。</p>
+    <input type="password" id="key-input" placeholder="sk-ant-..." autocomplete="off">
+    <div class="row end">
+      <button class="btn ghost" id="key-clear" type="button">キーを消す</button>
+      <button class="btn" id="key-close" type="button">とじる</button>
+      <button class="btn primary" id="key-save" type="button">つなぐ</button>
+    </div>
+  </div>
+</div>
+
+<div class="overlay" id="overlay" hidden><div class="ov-box"><div id="ov-text">作っています…</div><div class="ov-bar"><i id="ov-bar"></i></div></div></div>
+<div class="toast" id="toast" hidden></div>
+<input type="file" id="file-open" accept=".json,application/json" hidden>
+<input type="file" id="file-photo" accept="image/*" multiple hidden>
+
+<script src="https://cdn.jsdelivr.net/npm/moveable@0.53.0/dist/moveable.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/selecto@1.26.3/dist/selecto.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="/static/illust.js"></script>
+<script src="/static/illust_fluent.js"></script>
+<script src="/static/shapes.js"></script>
+<script src="/static/core.js"></script>
+<script src="/static/interact.js"></script>
+<script src="/static/form.js"></script>
+<script src="/static/ui.js"></script>
+</body>
+</html>
