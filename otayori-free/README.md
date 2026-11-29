@@ -14,6 +14,19 @@ run.cmd
 初回だけ `.venv` を作って `anthropic` を入れる。あとはブラウザが開く（http://127.0.0.1:8788）。
 工房（8787）と同時に動かせる。止めるのは Ctrl+C。
 
+## TrueNAS（Dockge）＋ Tailscale で動かす
+
+おたより工房（`../otayori/TRUENAS.md`）と同じ形。`compose.yaml`・`Dockerfile`・`tailscale/serve.json` を
+Dockge のスタック `otayori-free` に置き、Tailscale のサイドカー経由でだけ開く（LAN にポートは開けない）。
+
+- 開く: `https://otayori-free.<tailnet名>.ts.net/`
+- 永続データは `stacks/otayori-free/data/`（APIキー `.env`・料金の記録 `usage.json`・フォームの取り込み先）。上書きしない
+- 反映のしかた: コードだけ送って `docker compose up -d --build --no-deps otayori-free`（Dockge の「更新」と同じ）。tailscale は触らない
+- 初回のログイン: `TS_AUTHKEY` を入れないと、tailscale コンテナはログインを1分待って起動し直し、リンクが毎回変わる。
+  急がなくてよいよう、スタックを止めて同じ `tailscale/state` を使う一時コンテナで `tailscale up --timeout=0` を走らせ、
+  出たリンクで承認してから、スタックを起動しなおす。`TS_EXTRA_ARGS=--reset` は、そのあとの起動で設定のちがいで止まらないためのもの
+- 承認後は Tailscale の管理画面の Machines で `otayori-free` の **Disable key expiry** をしておく（しないと180日ほどで切れる）
+
 ## できること（第1段階）
 
 - 紙：A3横・A4縦などのほか、幅と高さを mm で自由に。ページは足す・写す・消す・並べかえ。背景の色ともよう

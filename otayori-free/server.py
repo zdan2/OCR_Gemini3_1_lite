@@ -838,6 +838,26 @@ class Handler(BaseHTTPRequestHandler):
             self._json(500, {"error": f"{type(exc).__name__}: {exc}"})
 
 
+def watch_interface(name: str, grace: int = 90) -> None:
+    """Tailscale のコンテナとネットワークを共有しているとき用（おたより工房と同じ）。
+
+    相手のコンテナが起動し直すと、こちらは古いネットワークに取り残されて外から届かなくなる。
+    そのネットワークの tailscale0 が grace 秒消えたままなら、自分を終わらせる。
+    restart: unless-stopped で起こし直されると、相手の新しいネットワークに入り直す。
+    """
+    import time
+
+    def loop():
+        missing = 0
+        while True:
+            time.sleep(10)
+            missing = 0 if os.path.exists(f"/sys/class/net/{name}") else missing + 10
+            if missing >= grace:
+                print(f"{name} が {grace} 秒見つかりません。ネットワークに入り直すため終了します。", flush=True)
+                os._exit(3)
+    threading.Thread(target=loop, daemon=True).start()
+
+
 def main():
     parser = argparse.ArgumentParser(description="おたより自由帳")
     parser.add_argument("--port", type=int, default=8788)
@@ -847,6 +867,8 @@ def main():
 
     DATA.mkdir(exist_ok=True)
     url = f"http://{args.host}:{args.port}/"
+    if os.environ.get("OTAYORI_WATCH_IFACE"):
+        watch_interface(os.environ["OTAYORI_WATCH_IFACE"])
     try:
         get_client()
         print("Claude への接続: 準備できています")
