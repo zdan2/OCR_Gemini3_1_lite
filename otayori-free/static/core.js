@@ -281,8 +281,10 @@ function px(mm){ return (mm * MM).toFixed(2) + "px"; }
 
 function renderAll(){
   var host = $("pages");
-  host.innerHTML = "";
-  doc.pages.forEach(function (p, i){ host.appendChild(buildPage(p, i)); });
+  // Moveable のつまみも #pages の中にいるので、ページだけを入れかえる（innerHTML で消すとつまみが出なくなる）
+  host.querySelectorAll(":scope > .pagewrap").forEach(function (w){ w.remove(); });
+  var box = host.querySelector(":scope > .moveable-control-box");
+  doc.pages.forEach(function (p, i){ host.insertBefore(buildPage(p, i), box); });
   relayoutTexts();
   applyPaperCss();
   applyZoom();

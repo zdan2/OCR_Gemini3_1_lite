@@ -235,6 +235,45 @@ function initMoveable(){
     resizePaint(d, s.el);
     if (s.el.type === "text" && s.el.autoH) fitHeight(d, s.el);
   }
+  /* まとめて大きさを変えるとき。
+     紙面の幅・高さの大半をしめる部品（本文の枠など）があれば、その向きにはその部品だけをのばし、
+     見出しやイラストのような小さな部品は大きさを変えずに、近いほうのはしについて動く。
+     そういう部品がない向き（イラストを集めただけのグループなど）は、全体を同じ割合で拡大縮小する。
+     文字の高さを合わせる枠は、どちらでも高さを文字に合わせなおす（つぶれない）。 */
+  function pointOf(ev){
+    if (!ev) return null;
+    var t = ev.touches && ev.touches[0] || ev.changedTouches && ev.changedTouches[0] || ev;
+    return t.clientX == null ? null : [t.clientX, t.clientY];
+  }
+  function resizeGroupLayout(starts, delta, dir){
+    var b = {l: 1e9, t: 1e9, r: -1e9, b: -1e9};
+    starts.forEach(function (o){ b.l = Math.min(b.l, o.x); b.t = Math.min(b.t, o.y); b.r = Math.max(b.r, o.x + o.w); b.b = Math.max(b.b, o.y + o.h); });
+    var O = {x: b.l, y: b.t, w: Math.max(1, b.r - b.l), h: Math.max(1, b.b - b.t)};
+    dir = dir || [0, 0];
+    // つまみと反対側のはしは動かさない
+    var N = {w: Math.max(2, O.w + dir[0] * delta[0]), h: Math.max(2, O.h + dir[1] * delta[1])};
+    if (mv.keepRatio && dir[0] && dir[1]){ var k0 = Math.max(N.w / O.w, N.h / O.h); N.w = O.w * k0; N.h = O.h * k0; }
+    N.x = dir[0] < 0 ? O.x + O.w - N.w : O.x;
+    N.y = dir[1] < 0 ? O.y + O.h - N.h : O.y;
+    function axis(st, P, S){   // P = "x"/"y", S = "w"/"h"
+      var k = N[S] / O[S];
+      var spans = starts.some(function (o){ return o[S] >= O[S] * 0.6; });
+      if (!spans || k === 1) return [N[P] + (st[P] - O[P]) * k, st[S] * k];
+      // 大きな部品は、まわりの余白を保ったままのびちぢみする
+      if (st[S] >= O[S] * 0.6) return [N[P] + (st[P] - O[P]), Math.max(5, st[S] + N[S] - O[S])];
+      var mid = (st[P] + st[S] / 2 - O[P]) / O[S];
+      if (mid < 1 / 3) return [N[P] + (st[P] - O[P]), st[S]];
+      if (mid > 2 / 3) return [N[P] + N[S] - (O[P] + O[S] - st[P]), st[S]];
+      return [N[P] + mid * N[S] - st[S] / 2, st[S]];
+    }
+    starts.forEach(function (st){
+      var ax = axis(st, "x", "w"), ay = axis(st, "y", "h"), el = st.el;
+      el.x = r1(ax[0]); el.w = Math.max(1, r1(ax[1])); el.y = r1(ay[0]); el.h = Math.max(1, r1(ay[1]));
+      var d = domOf(el.id);
+      resizePaint(d, el);
+      if (el.type === "text" && el.autoH) fitHeight(d, el);
+    });
+  }
   mv.on("dragStart", function (e){ gesture = [startOf(e.target)]; e.set([0, 0]); })
     .on("drag", function (e){ applyMove(gesture[0], e.beforeTranslate); })
     .on("dragEnd", function (e){ if (e.isDrag) { commit(); renderPanel(); } })
@@ -244,8 +283,17 @@ function initMoveable(){
     .on("resizeStart", function (e){ gesture = [startOf(e.target)]; e.setOrigin(["%", "%"]); if (e.dragStart) e.dragStart.set([0, 0]); })
     .on("resize", function (e){ applySize(gesture[0], e, e.direction); })
     .on("resizeEnd", function (){ commit(); renderPanel(); mv.updateRect(); })
-    .on("resizeGroupStart", function (e){ gesture = e.events.map(function (ev){ ev.setOrigin(["%", "%"]); if (ev.dragStart) ev.dragStart.set([0, 0]); return startOf(ev.target); }); })
-    .on("resizeGroup", function (e){ e.events.forEach(function (ev, i){ applySize(gesture[i], ev, e.direction); }); })
+    .on("resizeGroupStart", function (e){
+      gesture = e.events.map(function (ev){ ev.setOrigin(["%", "%"]); if (ev.dragStart) ev.dragStart.set([0, 0]); return startOf(ev.target); });
+      var p = pointOf(e.inputEvent); gesture.from = p;
+    })
+    .on("resizeGroup", function (e){
+      // Moveable がひとつずつ出す大きさは、こちらで部品を並べかえると食いちがってくるので使わない。
+      // マウスがはじめから何mm動いたかだけで決める
+      var p = pointOf(e.inputEvent), f = gesture.from;
+      if (!p || !f) return;
+      resizeGroupLayout(gesture, [(p[0] - f[0]) / (MM * zoom), (p[1] - f[1]) / (MM * zoom)], e.direction);
+    })
     .on("resizeGroupEnd", function (){ commit(); renderPanel(); mv.updateRect(); })
     .on("rotateStart", function (e){ gesture = [startOf(e.target)]; e.set(gesture[0].r); })
     .on("rotate", function (e){ var s = gesture[0]; s.el.r = r1(e.beforeRotate); placeEl(domOf(s.el.id), s.el); })

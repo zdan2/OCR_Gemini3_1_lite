@@ -595,7 +595,13 @@ function showConn(c){
   $("key-status").textContent = c ? (c.hasKey ? "いまのキー：" + (c.keyHint || (c.keySource === "env" ? "環境変数" : "そのほか")) : (c.message || "キーがまだありません。")) : "";
 }
 function initAi(){
-  fetch("/api/config").then(function (r){ return r.json(); }).then(showConn).catch(function (){ $("conn").textContent = "AI ×"; });
+  // 読みこみ直後に失敗することがあるので、一度だけ間をおいて聞きなおす
+  function ask(retry){
+    fetch("/api/config").then(function (r){ return r.json(); }).then(showConn).catch(function (){
+      if (retry) setTimeout(function (){ ask(false); }, 2000); else $("conn").textContent = "AI ×";
+    });
+  }
+  ask(true);
   $("conn").addEventListener("click", function (){ $("dlg-key").hidden = false; $("key-input").value = ""; $("key-input").focus(); });
   $("key-close").addEventListener("click", function (){ $("dlg-key").hidden = true; });
   $("key-save").addEventListener("click", function (){
