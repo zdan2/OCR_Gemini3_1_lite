@@ -283,9 +283,14 @@ function px(mm){ return (mm * MM).toFixed(2) + "px"; }
 function renderAll(){
   var host = $("pages");
   // Moveable のつまみも #pages の中にいるので、ページだけを入れかえる（innerHTML で消すとつまみが出なくなる）
-  host.querySelectorAll(":scope > .pagewrap").forEach(function (w){ w.remove(); });
+  host.querySelectorAll(":scope > .pagewrap, :scope > .addpage").forEach(function (w){ w.remove(); });
   var box = host.querySelector(":scope > .moveable-control-box");
   doc.pages.forEach(function (p, i){ host.insertBefore(buildPage(p, i), box); });
+  // いちばん下に、ページを足すボタン（何ページでも足せる）
+  var add = document.createElement("div");
+  add.className = "addpage"; add.setAttribute("data-ui", "");
+  add.innerHTML = '<button type="button" data-pg="add-end">＋ ページを足す（いま ' + doc.pages.length + ' ページ）</button>';
+  host.insertBefore(add, box);
   relayoutTexts();
   applyPaperCss();
   applyZoom();

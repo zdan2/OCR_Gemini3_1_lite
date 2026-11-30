@@ -16,7 +16,7 @@ var TEXT_PRESETS = [
   {label: "たて書き", sample: "たて書き", vert: true, props: {text: "たて書きの文章", font: "kyo", size: 14, w: 30, h: 90, vert: true, autoH: false}}
 ];
 function buildAddPanel(){
-  $("tab-text").innerHTML = '<p class="hint">押すと紙のまんなかに入ります。ダブルクリックで文字を打てます。</p>' +
+  $("tab-text").innerHTML = '<button class="btn wide" type="button" id="btn-paste" title="ねらい・保育・行事などを、ひとつずつではなく、まとめて貼って並べます">📋 まとめて貼りつけ</button><p class="hint">押すと紙のまんなかに入ります。ダブルクリックで文字を打てます。</p>' +
     TEXT_PRESETS.map(function (p, i){
       var pr = p.props;
       return '<button type="button" class="preset" data-preset="' + i + '" draggable="true">' +
@@ -420,8 +420,19 @@ function setPaper(name, w, h){
 function initPageBar(){
   $("pages").addEventListener("click", function (e){
     var b = e.target.closest("button[data-pg]"); if (!b) return;
-    var wrap = b.closest(".pagewrap"), pid = wrap.getAttribute("data-page"), i = doc.pages.findIndex(function (p){ return p.id === pid; });
     var a = b.getAttribute("data-pg");
+    if (a === "add-end"){
+      if (editingId) endEdit();
+      setSel([]);
+      var last = doc.pages[doc.pages.length - 1], np2 = newPage();
+      if (last) np2.bg = clone(last.bg);
+      doc.pages.push(np2); curPageId = np2.id;
+      renderAll(); commit(); renderPanel();
+      var w3 = document.querySelector('.pagewrap[data-page="' + np2.id + '"]');
+      if (w3) w3.scrollIntoView({behavior: "smooth", block: "start"});
+      return;
+    }
+    var wrap = b.closest(".pagewrap"), pid = wrap.getAttribute("data-page"), i = doc.pages.findIndex(function (p){ return p.id === pid; });
     if (editingId) endEdit();
     setSel([]);
     if (a === "up" && i > 0){ var t = doc.pages[i - 1]; doc.pages[i - 1] = doc.pages[i]; doc.pages[i] = t; }
@@ -626,7 +637,7 @@ function start(){
   if (!window.Moveable || !window.Selecto){
     document.body.insertAdjacentHTML("afterbegin", '<div class="fatal">動かすための部品（Moveable）が読みこめませんでした。インターネットにつながっているか確かめて、ページを読みこみなおしてください。</div>');
   }
-  initAddPanel(); initForm(); initAi2(); initPanel(); initTopbar(); initPageBar(); initRtBar(); initTextEditing(); initKeys(); initClipboard(); initAi();
+  initAddPanel(); initForm(); initAi2(); initBulkPaste(); initPdfImport(); initPanel(); initTopbar(); initPageBar(); initRtBar(); initTextEditing(); initKeys(); initClipboard(); initAi();
   idbGet("current").then(function (s){
     var raw = null;
     try { raw = s ? JSON.parse(s) : null; } catch (e){}

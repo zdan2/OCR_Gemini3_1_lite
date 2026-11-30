@@ -68,6 +68,16 @@
     <div class="tabbody" id="tab-photo" hidden>
       <button class="btn primary wide" id="photo-pick" type="button">写真をえらぶ</button>
       <p class="hint">写真のファイルを紙の上へ落としても、コピーした画像を Ctrl+V ではりつけても入ります。<br>大きい写真は、ここで長いほうが2000ピクセルになるよう縮めます。</p>
+      <div class="fcard">
+        <div class="lbl">PDF を取り込む</div>
+        <label class="chk"><input type="radio" name="pdfmode" value="text" checked> 文字を動かせるように（文字の枠にする）</label>
+        <label class="chk"><input type="radio" name="pdfmode" value="image"> そのまま絵として入れる</label>
+        <label class="chk"><input type="checkbox" id="pdf-fit"> 紙の大きさを PDF に合わせる（ぜんぶのページ）</label>
+        <button class="btn primary wide" id="pdf-pick" type="button">PDF をえらぶ</button>
+        <p class="hint">PDF の1ページが、後ろに足すページ1枚になります（30ページまで）。色も絵もそのまま入り、背景の絵には鍵をかけます。
+          「文字を動かせるように」は、PDF の中の文字を取り出して上に置くので、打ちかえたり動かしたりできます（字の形は自由帳のものになります）。
+          スキャンした PDF は文字を取り出せないので、絵として入ります。PDF は紙の上へ落としても入ります。</p>
+      </div>
     </div>
     <div class="tabbody" id="tab-shape" hidden><div class="grid shp" id="shape-grid"></div>
       <p class="hint">図形の上に文字の枠をかさねて、まとめてえらんで「グループ」にすると、いっしょに動きます。文字の枠そのものに、図形の「わく」をつけることもできます。</p></div>
@@ -155,6 +165,22 @@
   <div class="ai-out" id="ai-out" hidden></div>
 </div>
 
+<div class="modal" id="dlg-paste" hidden>
+  <div class="dlg wide">
+    <h2>まとめて貼りつけ</h2>
+    <p class="hint">ねらい・保育・行事などを、まとめてここに貼りつけてください。見出しと本文に分けて、かたまりごとに並べます。<br>
+      ・見出しは【ねらい】や ■行事 のような行、「ねらい」「保育①」「お願い」などの短い行で分かれます<br>
+      ・スプレッドシート（フォームの回答のシート）は、いちばん上の見出しの行もいっしょにコピーして貼ると、クラス・区分ごとに並べます</p>
+    <textarea id="paste-text" rows="14" placeholder="【ねらい】&#10;寒さに負けず、元気に外で遊ぶ&#10;&#10;保育①の題名&#10;はっぴょうかい&#10;保育①&#10;……"></textarea>
+    <label class="chk"><input type="checkbox" id="paste-newpage" checked> 新しいページに置く</label>
+    <div class="row end">
+      <button class="btn" id="paste-close" type="button">とじる</button>
+      <button class="btn ai" id="paste-ai" type="button" title="文は書きかえずに、AIに見出しと本文に分けて並べてもらいます（料金がかかります）">✨ AIに並べてもらう</button>
+      <button class="btn primary" id="paste-go" type="button">分けて並べる</button>
+    </div>
+  </div>
+</div>
+
 <div class="modal" id="dlg-key" hidden>
   <div class="dlg">
     <h2>AIにつなぐ</h2>
@@ -173,6 +199,7 @@
 <div class="toast" id="toast" hidden></div>
 <input type="file" id="file-open" accept=".json,application/json" hidden>
 <input type="file" id="file-photo" accept="image/*" multiple hidden>
+<input type="file" id="file-pdf" accept="application/pdf,.pdf" hidden>
 <input type="file" id="file-mine" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
 
 <script src="https://cdn.jsdelivr.net/npm/moveable@0.53.0/dist/moveable.min.js"></script>
@@ -187,6 +214,8 @@
 <script src="/static/form.js"></script>
 <script src="/static/ai.js"></script>
 <script src="/static/illpick.js"></script>
+<script src="/static/pdfimport.js"></script>
+<script src="/static/bulkpaste.js"></script>
 <script src="/static/ui.js"></script>
 </body>
 </html>

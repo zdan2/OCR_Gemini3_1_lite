@@ -278,3 +278,12 @@ table.subs .acts{text-align:right;width:1%;white-space:nowrap}
   font-style:normal;font-size:12px;line-height:15px;text-align:center;color:#c0392b;cursor:pointer;display:none}
 .myill:hover .mydel{display:block}
 .chips button.sp[aria-pressed="true"],.chips button.season[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:#fff}
+
+/* いちばん下の「ページを足す」 */
+.addpage{display:flex;justify-content:center;padding:6px 0 30px}
+.addpage button{border:2px dashed #d8c9b5;background:rgba(255,255,255,.7);border-radius:12px;padding:12px 28px;font-size:14px;font-weight:700;color:#a1846a;cursor:pointer}
+.addpage button:hover{border-color:var(--accent2);color:var(--accent2);background:#fff}
+@media print{ .addpage{display:none!important} }
+.dlg.wide{width:min(720px,94vw)}
+.dlg textarea{width:100%;border:1px solid var(--line);border-radius:8px;padding:8px;font-family:inherit;font-size:13px;resize:vertical;margin:6px 0}
+#btn-paste{margin-bottom:6px}

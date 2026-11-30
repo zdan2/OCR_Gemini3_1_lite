@@ -529,21 +529,42 @@ def sheet_time(value: str) -> str:
     return f"{y}-{int(mo):02d}-{int(d):02d}T{int(h):02d}:{mi}:{int(s or 0):02d}"
 
 
+MERGE_DAYS = 21   # 同じ区分の提出を合わせる幅（いちばん新しい提出から何日前まで）
+
+
 def latest_by_kubun(rows):
-    """rows: [(time, {設問タイトル: 回答})] → {区分: {time, fields}}。新しい方が勝つ。"""
-    out = {}
+    """rows: [(time, {設問タイトル: 回答})] → {区分: {time, fields, count}}。
+
+    同じクラスを2人で分けて入力できるよう、区分ごとに、いちばん新しい提出から MERGE_DAYS 日以内の提出を
+    欄ごとに合わせる（同じ欄は新しい方が勝つ。空の欄は前の提出の文を消さない）。
+    それより古い提出（前の号）は合わせない。"""
+    from datetime import datetime, timedelta
+    def when(t):
+        try:
+            return datetime.fromisoformat(str(t)[:19])
+        except ValueError:
+            return None
+    groups = {}
     for time, answers in rows:
         kubun = str(answers.get("区分") or "").strip()
-        if not kubun:
-            continue
-        fields = {}
-        for title, value in answers.items():
-            text = str(value or "").replace("\r\n", "\n").replace("\r", "\n").strip()
-            if title == "区分" or not text:
+        if kubun:
+            groups.setdefault(kubun, []).append((time, answers))
+    out = {}
+    for kubun, items in groups.items():
+        items.sort(key=lambda x: x[0])
+        newest = when(items[-1][0])
+        fields, count = {}, 0
+        for time, answers in items:
+            t = when(time)
+            if newest and t and newest - t > timedelta(days=MERGE_DAYS):
                 continue
-            fields[short_label(title)] = text
-        if kubun not in out or time > out[kubun]["time"]:
-            out[kubun] = {"time": time, "fields": fields}
+            count += 1
+            for title, value in answers.items():
+                text = str(value or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+                if title == "区分" or not text:
+                    continue
+                fields[short_label(title)] = text
+        out[kubun] = {"time": items[-1][0], "fields": fields, "count": count}
     return out
 
 

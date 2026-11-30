@@ -603,6 +603,8 @@ function initClipboard(){
     var page = pg ? pageById(pg.getAttribute("data-page")) : currentPage();
     var at = pg ? clientToMm(page, e.clientX, e.clientY) : null;
     var files = Array.prototype.slice.call(e.dataTransfer.files || []).filter(function (f){ return /^image\//.test(f.type); });
+    var pdfs = Array.prototype.slice.call(e.dataTransfer.files || []).filter(function (f){ return f.type === "application/pdf" || /\.pdf$/i.test(f.name); });
+    if (pdfs.length && window.importPdfFile){ importPdfFile(pdfs[0]); return; }
     if (files.length){ files.forEach(function (f, i){ addPhotoFile(f, {page: page, at: at && {x: at.x + i * 8, y: at.y + i * 8}}); }); return; }
     var data = e.dataTransfer.getData("text/x-otayori");
     if (data){
