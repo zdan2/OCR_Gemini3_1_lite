@@ -72,6 +72,12 @@
         <div class="lbl">PDF を取り込む</div>
         <label class="chk"><input type="radio" name="pdfmode" value="text" checked> 文字を動かせるように（文字の枠にする）</label>
         <label class="chk"><input type="radio" name="pdfmode" value="image"> そのまま絵として入れる</label>
+        <label class="chk"><input type="radio" name="pdfmode" value="ai"> ✨ AIで読み取る（スキャンした紙・手書き）</label>
+        <div id="pdf-ai-opts" class="subopts" hidden>
+          <label class="fld"><span>ページ</span><input type="text" id="pdf-pages" placeholder="ぜんぶ（例：1-3, 5）"></label>
+          <label class="chk"><input type="checkbox" id="pdf-underlay"> もとの紙をうすく下に敷く（見くらべ用）</label>
+          <p class="hint">AI がページの画像を見て、文字を打ちかえられる文字の枠に、手描きの絵はスキャンから切り抜いて置きます。1ページ 1〜2分（3ページずつ同時に読みます）、料金は1ページ 30〜50円くらいです。読みまちがいがあるので、もとの紙と見くらべてください。</p>
+        </div>
         <label class="chk"><input type="checkbox" id="pdf-fit"> 紙の大きさを PDF に合わせる（ぜんぶのページ）</label>
         <button class="btn primary wide" id="pdf-pick" type="button">PDF をえらぶ</button>
         <p class="hint">PDF の1ページが、後ろに足すページ1枚になります（30ページまで）。色も絵もそのまま入り、背景の絵には鍵をかけます。
@@ -195,7 +201,7 @@
   </div>
 </div>
 
-<div class="overlay" id="overlay" hidden><div class="ov-box"><div id="ov-text">作っています…</div><div class="ov-bar"><i id="ov-bar"></i></div></div></div>
+<div class="overlay" id="overlay" hidden><div class="ov-box"><div id="ov-text">作っています…</div><div class="ov-bar"><i id="ov-bar"></i></div><button class="btn sm" type="button" id="ov-cancel" hidden style="margin-top:10px">とりやめる</button></div></div>
 <div class="toast" id="toast" hidden></div>
 <input type="file" id="file-open" accept=".json,application/json" hidden>
 <input type="file" id="file-photo" accept="image/*" multiple hidden>

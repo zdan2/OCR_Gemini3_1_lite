@@ -184,20 +184,152 @@ async function importPdf(file, opt){
     var w = document.querySelector('.pagewrap[data-page="' + made[0].id + '"]');
     if (w) w.scrollIntoView({behavior: "smooth", block: "start"});
     var msg = "PDF を " + made.length + " ページ取り込みました。" + (pdf.numPages > n ? "（" + PDF_MAX_PAGES + " ページまで）" : "");
-    if (opt.mode === "text") msg += texts ? "文字の枠 " + texts + " こ。背景の絵は鍵をかけてあります（ダブルクリックでえらべます）。" : "文字を取り出せなかったので（スキャンした PDF など）、絵として入れました。";
+    if (opt.mode === "text") msg += texts ? "文字の枠 " + texts + " こ。背景の絵は鍵をかけてあります（ダブルクリックでえらべます）。" : "文字を取り出せなかったので（スキャンした PDF など）、絵として入れました。文字を打ちかえたいときは「AIで読み取る」を使ってください。";
     toast(msg, 6000);
   } finally {
     ov.hidden = true; bar.style.width = "0%";
   }
 }
 
+/* ---------------- スキャンした PDF を AI で読み取る ----------------
+   文字のデータがない PDF（スキャナーで読みこんだ紙など）は、ページを画像にして AI に見せ、
+   文字は打ちかえられる文字の枠に、手描きの絵はスキャンから切り抜いて置く操作を返してもらう（ai.js の aiApply で当てる）。 */
+
+/** スキャンの、mm で指した範囲を切り抜き、白を透明にして余白を切った PNG を assets に入れる。id を返す */
+function scanCrop(scan, box){
+  var k = scan.canvas.width / scan.area.w;
+  var sx = Math.max(0, Math.floor((box.x - scan.area.x) * k)), sy = Math.max(0, Math.floor((box.y - scan.area.y) * k));
+  var sw = Math.min(scan.canvas.width - sx, Math.ceil(box.w * k)), sh = Math.min(scan.canvas.height - sy, Math.ceil(box.h * k));
+  if (sw < 4 || sh < 4) return null;
+  var c = document.createElement("canvas"); c.width = sw; c.height = sh;
+  var g = c.getContext("2d");
+  g.drawImage(scan.canvas, sx, sy, sw, sh, 0, 0, sw, sh);
+  var im = g.getImageData(0, 0, sw, sh), px = im.data, i, x, y;
+  for (i = 0; i < px.length; i += 4){
+    var m = Math.min(px[i], px[i + 1], px[i + 2]);
+    if (m >= 228) px[i + 3] = 0;
+    else if (m > 190) px[i + 3] = Math.round(px[i + 3] * (228 - m) / 38);
+  }
+  g.putImageData(im, 0, 0);
+  var x0 = sw, y0 = sh, x1 = -1, y1 = -1, ink = 0;
+  for (y = 0; y < sh; y++) for (x = 0; x < sw; x++){
+    if (px[(y * sw + x) * 4 + 3] > 40){ ink++; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  }
+  if (x1 < 0 || ink < 20) return null;
+  var o = document.createElement("canvas"), pad = 2;
+  o.width = x1 - x0 + 1 + pad * 2; o.height = y1 - y0 + 1 + pad * 2;
+  o.getContext("2d").drawImage(c, x0, y0, x1 - x0 + 1, y1 - y0 + 1, pad, pad, x1 - x0 + 1, y1 - y0 + 1);
+  var id = uid("a");
+  doc.assets[id] = o.toDataURL("image/png");
+  return id;
+}
+/** 「1-3, 5」のようなページの指定を、ページ番号の並びにする */
+function parsePages(spec, n){
+  var out = [];
+  String(spec || "").replace(/[０-９]/g, function (c){ return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); })
+    .split(/[,、，\s]+/).forEach(function (part){
+      var m = /^(\d+)(?:[-‐－〜~](\d+))?$/.exec(part.trim());
+      if (!m) return;
+      var a = +m[1], b = m[2] ? +m[2] : a;
+      for (var i = Math.min(a, b); i <= Math.max(a, b); i++) if (i >= 1 && i <= n && out.indexOf(i) < 0) out.push(i);
+    });
+  return out.length ? out : null;
+}
+var scanAbort = false;
+async function scanPdfWithAi(file, opt){
+  if (!aiConfig || !aiConfig.hasKey){ toast("AIで読み取るには、左上の「AI」からキーを設定してください。", 5000); return; }
+  var lib = await loadPdfJs();
+  var pdf = await lib.getDocument({data: new Uint8Array(await file.arrayBuffer()),
+    cMapUrl: "https://cdn.jsdelivr.net/npm/pdfjs-dist@" + PDFJS_VER + "/cmaps/", cMapPacked: true}).promise;
+  var pages = parsePages(opt.pages, pdf.numPages) || Array.from({length: Math.min(pdf.numPages, PDF_MAX_PAGES)}, function (_, i){ return i + 1; });
+  var ov = $("overlay"), bar = $("ov-bar"), base = currentPage(), made = [], usd = 0, problems = [], done = 0, t0 = Date.now();
+  var PARALLEL = 3;   // 3ページずつ同時に読む（1ページ 1〜2分かかるため）
+  scanAbort = false;
+  ov.hidden = false; $("ov-cancel").hidden = false; $("ov-cancel").textContent = "とりやめる";
+  var tick = setInterval(function (){
+    $("ov-text").textContent = "AI が " + pages.length + " ページを読み取っています（" + done + " ページ終わり）… " + Math.round((Date.now() - t0) / 1000) + "秒";
+    bar.style.width = (4 + 92 * done / pages.length) + "%";
+  }, 500);
+  /** 1ページを画像にして AI に読ませる。当てるのはあとで、ページの順に */
+  async function read(i){
+    if (scanAbort) return {i: i, skipped: true};
+    var page = await pdf.getPage(i), v0 = page.getViewport({scale: 1});
+    var fit = pdfFit(v0.width / 72 * 25.4, v0.height / 72 * 25.4);
+    // AI に見せる画像は長い辺 1600px。切り抜きも同じ画像から取る
+    var vp = page.getViewport({scale: 1600 / Math.max(v0.width, v0.height)});
+    var canvas = await renderPage(page, vp, true);
+    var np = newPage(); np.bg = {color: "#ffffff", pattern: "none", pc: "#f6dfe5"};
+    var ctx = aiContext(np);
+    ctx.scan_area = {x: r1(fit.x), y: r1(fit.y), w: r1(fit.w), h: r1(fit.h)};
+    try {
+      var r = await fetch("/api/ai", {method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({task: "scan", context: ctx, image: canvas.toDataURL("image/jpeg", 0.88)})});
+      var j = await r.json();
+      if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
+      return {i: i, canvas: canvas, fit: fit, np: np, j: j};
+    } catch (e){ return {i: i, error: e.message}; }
+    finally { done++; }
+  }
+  try {
+    var results = new Array(pages.length), next = 0;
+    async function worker(){ while (next < pages.length){ var n = next++; results[n] = read(pages[n]); await results[n]; } }
+    var workers = []; for (var w = 0; w < Math.min(PARALLEL, pages.length); w++) workers.push(worker());
+    // できたものから、ページの順に当てる
+    for (var n = 0; n < pages.length; n++){
+      while (!results[n]) await new Promise(function (r){ setTimeout(r, 200); });
+      var res = await results[n];
+      if (res.skipped) continue;
+      if (res.error){ problems.push("PDF " + res.i + " ページ：" + res.error); continue; }
+      if (res.j.cost) usd += res.j.cost.usd;
+      if (res.j.usage) showUsage(res.j.usage);
+      var prev = made.length ? made[made.length - 1] : base;
+      var applied = aiApply(res.j.ops, {basePage: prev, newPageId: res.np.id, scan: {canvas: res.canvas, area: res.fit}});
+      var p = pageById(res.np.id);
+      if (p){
+        if (opt.underlay){
+          // 見くらべ用に、もとの紙をうすく下に敷く（鍵つき）
+          var aid = uid("a"); doc.assets[aid] = res.canvas.toDataURL("image/jpeg", 0.8);
+          p.els.unshift(cleanEl(makeEl("photo", {asset: aid, x: r1(res.fit.x), y: r1(res.fit.y), w: r1(res.fit.w), h: r1(res.fit.h), op: 0.25, lock: true})));
+          renderAll(); commit();
+        }
+        made.push(p);
+      }
+      if (applied.skipped.length) problems.push("PDF " + res.i + " ページ：当てなかった操作 " + applied.skipped.length + " こ");
+      res.canvas.width = res.canvas.height = 0;
+    }
+    await Promise.all(workers);
+  } finally {
+    clearInterval(tick);
+    ov.hidden = true; $("ov-cancel").hidden = true; bar.style.width = "0%";
+    refreshUsage();
+  }
+  setSel([]);
+  if (made.length){
+    curPageId = made[0].id; renderPanel();
+    var wrap = document.querySelector('.pagewrap[data-page="' + made[0].id + '"]');
+    if (wrap) wrap.scrollIntoView({behavior: "smooth", block: "start"});
+  }
+  toast("AI で " + made.length + " ページ読み取りました（料金のめやす " + fmtCost(usd) + "、" + Math.round((Date.now() - t0) / 1000) + "秒）。" +
+    (scanAbort ? "とちゅうでとりやめました。" : "") + (problems.length ? "　" + problems.join("／") : "") +
+    "　読みまちがいがないか、もとの紙と見くらべてください。", 12000);
+}
+
 function importPdfFile(f){
   var mode = (document.querySelector('input[name="pdfmode"]:checked') || {}).value || "text";
   if (editingId) endEdit();
-  importPdf(f, {mode: mode, fitPaper: $("pdf-fit").checked}).then(function (){ if ($("pdf-fit").checked) fitZoom(); })
+  if (mode === "ai"){
+    scanPdfWithAi(f, {pages: $("pdf-pages").value, underlay: $("pdf-underlay").checked})
+      .catch(function (e){ $("overlay").hidden = true; toast("読み取れませんでした。" + (e && e.message ? "（" + e.message + "）" : ""), 6000); console.error(e); });
+    return;
+  }
+  importPdf(f, {mode: mode, fitPaper: $("pdf-fit").checked}).then(function (r){ if ($("pdf-fit").checked) fitZoom(); })
     .catch(function (e){ toast("PDF を取り込めませんでした。" + (e && e.message ? "（" + e.message + "）" : ""), 6000); console.error(e); });
 }
 function initPdfImport(){
   $("pdf-pick").addEventListener("click", function (){ $("file-pdf").click(); });
+  $("ov-cancel").addEventListener("click", function (){ scanAbort = true; this.textContent = "このページが終わったら、とりやめます…"; });
+  document.querySelectorAll('input[name="pdfmode"]').forEach(function (r){ r.addEventListener("change", function (){
+    $("pdf-ai-opts").hidden = !document.querySelector('input[name="pdfmode"][value="ai"]').checked;
+  }); });
   $("file-pdf").addEventListener("change", function (){ var f = this.files && this.files[0]; this.value = ""; if (f) importPdfFile(f); });
 }

@@ -144,7 +144,7 @@ function aiShort(s){ s = String(s || "").replace(/\s+/g, " "); return s.length >
 function aiOpLabel(op){
   var n = AI_OP_NAMES[op.op] || op.op;
   if (op.op === "add_text" || op.op === "set_text") return n + "「" + aiShort(op.text) + "」";
-  if (op.op === "add_illust") return n + "（" + (ILL[op.key] ? ILL[op.key][1] : op.key) + "）";
+  if (op.op === "add_illust") return n + "（" + (op.key === "scan" ? "スキャンから切り抜き" : ILL[op.key] ? ILL[op.key][1] : op.key) + "）";
   if (op.op === "add_deco") return n + "（" + (DECOS[op.kind] ? DECOS[op.kind].name : op.kind) + "）";
   if (op.op === "set_size") return n + "（" + op.size + "pt）";
   return n;
@@ -198,6 +198,11 @@ function aiApply(ops, opt){
           // わくつきの枠も同じ（ふきだし・くもは、わくの分だけ内側がせまく、のばすと大きくふくらむ）
           if (op.role === "body" || op.role === "caption" || props.frame) props.autoH = false;
           e = makeEl("text", props);
+        } else if (op.op === "add_illust" && op.key === "scan" && opt.scan){
+          // スキャンの読み取り：その範囲をスキャンから切り抜き、白を透明にして置く
+          var aid = window.scanCrop ? scanCrop(opt.scan, box) : null;
+          if (!aid){ skip(op, "切り抜いた所に絵がなかった"); return; }
+          e = makeEl("photo", Object.assign({}, box, {asset: aid, fit: "contain"}));
         } else if (op.op === "add_illust"){
           if (!ILL[op.key]){ skip(op, "その絵（" + op.key + "）は一覧にない"); return; }
           var s = Math.min(box.w, box.h);
