@@ -404,7 +404,13 @@ function initTextEditing(){
     document.execCommand("insertText", false, t);
   });
   pages.addEventListener("dblclick", function (e){
-    var d = e.target.closest && e.target.closest(".el");
+    var d = e.target.closest && e.target.closest(".page .el");
+    // グループをえらんでいると、Moveable の透明な面（moveable-area）やつまみが上にかぶさるので、
+    // ダブルクリックした場所の下にある部品を探す（いちばん上のもの）
+    if (!d){
+      var under = document.elementsFromPoint(e.clientX, e.clientY);
+      for (var i = 0; i < under.length && !d; i++) d = under[i].closest && under[i].closest(".page .el");
+    }
     if (!d) return;
     // 鍵をかけた部品は、ダブルクリックでだけえらべる
     if (d.classList.contains("locked")){ setSel([d.getAttribute("data-id")]); return; }
