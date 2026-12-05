@@ -96,19 +96,34 @@ function formContent(kubun, sec, color){
   }
   var body = (f["本文"] || fFirst(f) || "").trim().replace(/\n\s*\n\s*\n+/g, "\n\n");
   if (!body) return {text: FORM_EMPTY, runs: []};
-  var out = {text: body, runs: []};
-  if (kubun === "来月の予定"){
-    var pos = 0;
-    body.split("\n").forEach(function (line){
-      var m = SCHEDULE_LINE.exec(line);
-      if (m && +m[2] >= 1 && +m[2] <= 31){
-        var head = line.length - m[4].length;
-        if (head > 0) out.runs.push({s: pos, e: pos + head, b: 1, c: accent});
-      }
-      pos += line.length + 1;
-    });
-  }
-  return out;
+  if (kubun === "来月の予定") return formSchedule(body);
+  return {text: body, runs: []};
+}
+
+/* 予定の日付（「5日（金）」「12/5（金）」「12月29日（火）～1月3日（日）」など） */
+var SCHED_DATE = "(?:(?:\\d{1,2}月)?\\d{1,2}日|\\d{1,2}[/／]\\d{1,2})(?:\\s*[（(][^）)]{1,3}[）)])?";
+var SCHED_HEAD = new RegExp("^\\s*[・●○◎\\-－]?\\s*(" + SCHED_DATE + "(?:\\s*[～〜~ー－-]\\s*" + SCHED_DATE + ")?)\\s*[:：]?\\s*");
+var SCHED_SPLIT = new RegExp("[\\s　]+(?=" + SCHED_DATE + "\\s*(?:[～〜~ー－-]\\s*" + SCHED_DATE + "\\s*)?[^\\s　0-9０-９、,])", "g");
+/** 予定を「日付　行事」の1行ずつにし、日付を赤い太字にする（見本の「今月の行事」と同じ見た目）。
+    1行に続けて書かれた予定は、日付の前で分ける。日付のない行（※休園日・体操指導 など）はそのまま */
+function formSchedule(body){
+  var lines = [];
+  body.split("\n").forEach(function (line){
+    line.split(SCHED_SPLIT).forEach(function (part){ if (part.trim()) lines.push(part.trim()); });
+  });
+  var text = "", runs = [];
+  lines.forEach(function (line, n){
+    if (n) text += "\n";
+    var m = SCHED_HEAD.exec(line);
+    if (m){
+      // かっこは全角にそろえる
+      var date = m[1].replace(/\s+/g, "").replace(/\(/g, "（").replace(/\)/g, "）").replace(/[〜~ー－-]/g, "～");
+      var label = line.slice(m[0].length).trim();
+      runs.push({s: text.length, e: text.length + date.length, b: 1, c: "#e8615f"});
+      text += date + (label ? "　" + label : "");
+    } else text += line;
+  });
+  return {text: text, runs: runs};
 }
 
 /** 新しい提出のある、つないだ枠だけ差し替える。差し替えた区分の一覧を返す */
@@ -169,6 +184,17 @@ function formBlock(kubun, x, y, w, h, i){
   var cols = [pal.accent, pal.accent2, pal.accent3], col = cols[i % 3];
   var g = uid("g"), hh = 12;
   var els = [];
+  if (kubun === "来月の予定"){
+    // 見本の「今月の行事」と同じ形：見出し・★の列・わくのない一覧（日付は赤い太字）
+    els.push(makeEl("text", {text: heading, font: "mochiy", size: 22, color: "#44689e", x: x, y: y, w: w, h: 11, lh: 1.3, g: g}));
+    els.push(makeEl("deco", {kind: "line_star", x: x, y: y + 12, w: Math.min(w, 120), h: 7, g: g}));
+    var list = makeEl("text", {text: FORM_EMPTY, font: "maru", size: 12, lh: 1.9, x: x, y: y + 22, w: w, h: Math.max(20, h - 22),
+      autoH: false, pad: 1, g: g});
+    list.srcColor = "#e8615f";
+    formBind(list, kubun);
+    els.push(list);
+    return els;
+  }
   if (window.ILL && ILL[ill]) els.push(makeEl("illust", {key: ill, x: x, y: y, w: hh, h: hh, g: g}));
   els.push(makeEl("text", {text: heading, font: "mochiy", size: 15, color: col, x: x + hh + 2, y: y + 1.5, w: w - hh - 2, h: 10, lh: 1.3, g: g}));
   var body = makeEl("text", {text: FORM_EMPTY, font: "maru", size: 10.5, lh: ci >= 0 ? 1.5 : 1.65, x: x, y: y + hh + 1, w: w, h: Math.max(20, h - hh - 1),
@@ -185,6 +211,14 @@ function formPlace(kubun){
   var i = formKubuns().indexOf(kubun);
   var els = formBlock(kubun, r1(c.x - w / 2), r1(c.y - h / 2), w, h, Math.max(0, i));
   els.forEach(function (e){ page.els.push(e); mountEl(page, e); });
+  // 予定は行数が決まっているので、あふれたら枠を行数に合わせてのばす（紙の下に出るなら上へずらす）
+  els.forEach(function (e){
+    var d = domOf(e.id);
+    if (e.type !== "text" || e.src !== "来月の予定" || !d || !d.classList.contains("over")) return;
+    e.autoH = true; layoutText(d, e);
+    var over = e.y + e.h - (doc.paper.h - 10);
+    if (over > 0) els.forEach(function (x){ x.y = r1(Math.max(10, x.y - over)); placeEl(domOf(x.id), x); });
+  });
   commit(); setSel(els.map(function (e){ return e.id; }));
 }
 /** 光の原だよりの2ページを、いま取り込んである提出から組む（紙の大きさに合わせてのばす） */
@@ -206,7 +240,7 @@ function formBuildPages(){
   p1.els = sc(t);
   // 上限の字数でつりあうように：540+220 ／ 560+予定 ／ 560
   var top = 56, bottom = 280, gap = 7, colGap = 8, left = 12;
-  var cols = [[1.05, [["園長挨拶", 540], ["園からのお願い", 220]]], [1.22, [["保健から", 560], ["来月の予定", 360]]], [0.83, [["給食室から", 560]]]];
+  var cols = [[1.05, [["園長挨拶", 540], ["園からのお願い", 220]]], [1.22, [["保健から", 560], ["来月の予定", 520]]], [0.83, [["給食室から", 560]]]];
   var total = cols.reduce(function (a, c){ return a + c[0]; }, 0), avail = 420 - left * 2 - colGap * (cols.length - 1), x = left, n = 0;
   cols.forEach(function (c){
     var w = avail * c[0] / total, sum = c[1].reduce(function (a, b){ return a + b[1]; }, 0);
@@ -237,6 +271,8 @@ function formBuildPages(){
 /** あふれる枠は、字を 0.5pt ずつ小さくして収める（8pt まで） */
 function formShrink(e){
   var d = domOf(e.id); if (!d) return;
+  // 先に行間をつめ（1.5 まで）、それでもあふれるときだけ字を小さくする（8pt まで）
+  while (d.classList.contains("over") && e.lh > 1.5){ e.lh = Math.round((e.lh - 0.1) * 10) / 10; styleText(d, e); }
   while (d.classList.contains("over") && e.size > 8){ e.size = Math.round((e.size - 0.5) * 10) / 10; styleText(d, e); }
 }
 
